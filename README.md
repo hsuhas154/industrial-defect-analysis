@@ -100,6 +100,30 @@ ROC-AUC, per-class scores and a confusion matrix.
 Details, ablations, the leakage study, the CNN and transfer-learning study,
 Grad-CAM and error galleries: [`docs/experiments.md`](docs/experiments.md).
 
+## Results on KolektorSDD: where is the defect? (U-Net)
+
+U-Net (7.8 M parameters) at native resolution on the corrected three-fold
+KolektorSDD split, five seeds per fold, every choice made on validation and
+each fold's test images evaluated once:
+
+| Fold | Test images (defective) | Pixel Dice | IoU | Precision / recall | Defective images found / normal images clean |
+|---|---|---|---|---|---|
+| 0 | 143 (20) | 0.718 +- 0.015 | 0.561 | 0.745 / 0.695 | 1.000 / 0.920 |
+| 1 | 128 (16) | 0.807 +- 0.008 | 0.676 | 0.861 / 0.760 | 1.000 / 0.968 |
+| 2 | 112 (14) | 0.740 +- 0.013 | 0.587 | 0.861 / 0.649 | 0.957 / 0.957 |
+| Mean | | **0.755** | 0.608 | 0.823 / 0.701 | 0.986 / 0.948 |
+
+* **Close to the annotation ceiling:** two independent annotations of the
+  same KolektorSDD cracks agree with Dice 0.78 to 0.80.
+* **BCE alone beat BCE + Dice** in a loss-weight study (validation): the
+  Dice term bought a little recall for many false alarms on normal images.
+* **Small validation sets mislead fine choices:** a threshold tuned on fold
+  0's 6 defective validation images lowered its test Dice in all five seeds,
+  and picking the best of about 150 checks added nothing over the last
+  weights. The decisions that held were made from averages.
+
+![U-Net on KolektorSDD test images](docs/figures/unet_overlays.png)
+
 ## The central idea
 
 Two branches answer one question: *do carefully engineered classical features
@@ -146,7 +170,10 @@ the test images are genuinely new.
 | Experiment log (one CSV row per run, with config hash and environment) | `src/idefect/experiment_log.py` |
 | Unified inference with input checks (colour, brightness or contrast outside the training range, low confidence, uncalibrated tree and k-NN probabilities) | `src/idefect/inference/` |
 | Streamlit demo: model comparison and an "is this a copy of a NEU image?" check (whole-image copies at any size, crops at their original scale) | `app/streamlit_app.py` |
-| Notebooks: dataset exploration, classical features, classical ML, CNN architectures, transfer learning | `notebooks/` |
+| U-Net for defect segmentation at native resolution (padding masked out), per-image Dice + BCE loss | `src/idefect/models/unet.py`, `src/idefect/data/kolektor_seg.py`, `src/idefect/training/train_unet.py` |
+| Resumable U-Net protocol: loss-weight study, five seeds per fold, reproducibility probe per session, pre-registered rules | `src/idefect/training/unet_protocol.py`, `scripts/unet_main.py` |
+| Segmentation evaluation: per-fold validation threshold, one-time test evaluation, overlays and failure galleries | `src/idefect/evaluation/segmentation.py`, `scripts/unet_threshold.py`, `scripts/unet_test_eval.py`, `scripts/unet_figures.py` |
+| Notebooks: dataset exploration, classical features, classical ML, CNN architectures, transfer learning, U-Net segmentation | `notebooks/` |
 | Unit and end-to-end tests | `tests/` |
 
 ## Repository structure
@@ -159,6 +186,7 @@ industrial-defect-analysis/
 ├── requirements.txt
 ├── configs/
 │   ├── neu_baseline.yaml       # single source of truth for every run
+│   ├── unet.yaml               # KolektorSDD U-Net settings (checked against the code by a test)
 │   ├── duplicate_review.yaml   # human decisions on borderline near-duplicates (NEU)
 │   └── phase4_review.yaml      # human decisions on borderline pairs (KolektorSDD, DAGM)
 ├── data/
@@ -174,7 +202,7 @@ industrial-defect-analysis/
 │   ├── data/                   # datasets, near-duplicates, splits, preprocessing, CV ops, stats
 │   ├── features/               # HOG, LBP, GLCM, feature registry
 │   ├── classical_ml/           # classifiers and search spaces
-│   ├── models/                 # custom CNN
+│   ├── models/                 # CNNs (custom, VGG, ResNet, DenseNet, MobileNet, transfer) and U-Net
 │   ├── training/               # trainers, ablations, epoch and leakage studies
 │   ├── evaluation/             # metrics, error analysis, comparison, classical figures
 │   ├── visualization/          # plots, EDA, duplicate galleries, classical figures
@@ -290,6 +318,18 @@ streamlit run app/streamlit_app.py
 Its "copy of a NEU image" check reads the near-duplicate index built by
 `scripts/dataset_report.py`, so run that once first.
 
+KolektorSDD U-Net (Phase 4-2; about 8.5 h of training on a laptop GPU, can be
+split into sessions):
+
+```bash
+python scripts/unet_main.py --runs 8        # next 8 of the 24 runs; repeat until done (--status shows progress)
+python scripts/unet_study_report.py         # loss-weight study figures
+python scripts/unet_threshold.py            # per-fold threshold from validation only
+python scripts/unet_test_eval.py            # the one-time test evaluation
+python scripts/unet_test_report.py          # test against validation figure
+python scripts/unet_figures.py              # overlays, failure galleries, Dice against defect size
+```
+
 ## Configuration
 
 Everything is driven by [`configs/neu_baseline.yaml`](configs/neu_baseline.yaml):
@@ -298,7 +338,8 @@ preprocessing toggles (CLAHE, denoising), HOG, LBP and GLCM parameters, the
 feature sets and classifiers searched (with CV folds, parallelism and the
 XGBoost device), and CNN training settings (epochs, batch size, learning rate
 and schedule, checkpoint metric, early stopping, seeds, device). The config is validated on load, and a hash of
-it is stored with every result.
+it is stored with every result. The KolektorSDD U-Net settings are recorded in
+[`configs/unet.yaml`](configs/unet.yaml); a test fails if it and the code differ.
 
 ## Reproducibility and leakage control
 
@@ -355,7 +396,14 @@ pixel-run vote against the original loop, that the parallel DAGM check gives
 the same result as the serial path (E1 split over processes, progress hooks,
 atomic cache writes), the shared memory ledger (budget, first come first
 served, no deadlock, dead holders dropped) and the rules for human review
-decisions.
+decisions. For the U-Net it checks the model's shapes and size, the native
+canvas and valid mask (padding never counts in loss, metrics or
+normalization), tile sampling and augmentation alignment, that the corrected
+loss makes "predict nothing" more expensive than a working segmenter,
+gradient clipping and the learning-rate schedule, that the trainer is
+reproducible, the lambda and threshold rules, that runs split over sessions
+give bit-identical records and weights to one session, and that
+`configs/unet.yaml` matches the code.
 
 ## Roadmap
 
@@ -364,7 +412,7 @@ decisions.
 | 1 | NEU baseline: data audit, preprocessing, HOG + DT / SVM, custom CNN, evaluation, error analysis, demo | done |
 | 2 | Leakage control (near-duplicates), classical branch: LBP and GLCM, Random Forest, XGBoost, logistic regression, k-NN, grouped CV tuning, ablations | done |
 | 3 | CNN study: VGG-style, ResNet, DenseNet, MobileNet, transfer learning, efficiency benchmarks, Grad-CAM | done |
-| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets and leakage-safe splits done) |
+| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits and U-Net done) |
 
 See [`docs/methodology.md`](docs/methodology.md) for the design rationale and
 [`docs/experiments.md`](docs/experiments.md) for detailed results.

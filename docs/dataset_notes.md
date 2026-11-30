@@ -64,7 +64,8 @@ share-alike. Images are not redistributed here.
 - 50 parts `kos01` to `kos50` (each an electrical commutator), 8 images per
   part except `kos21` with 7: 399 grayscale JPG images, 500 px wide, 1,235
   to 1,285 px high (45 distinct sizes; the website's "1240 to 1270" is
-  slightly off), so every image is resized before training.
+  slightly off). Phase 4-2 does not resize them: each image is placed on a
+  fixed 1296 x 512 canvas and the padding is masked out.
 - 52 defective images: one per part, two in `kos38` and `kos39`.
 - Masks: the 347 normal images have all-zero grayscale BMPs; the 52 defective
   images have palette BMPs. 51 use palette index 1 = white; `kos20/Part4`

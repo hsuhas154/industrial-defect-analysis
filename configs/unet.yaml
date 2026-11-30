@@ -1,0 +1,49 @@
+# KolektorSDD U-Net (Phase 4-2): the settings of the reported runs, in one place.
+# The code holds the same values (UNetTrainConfig, idefect.training.unet_protocol,
+# idefect.evaluation.segmentation); tests/test_unet_config.py fails if this file and the code differ.
+
+data:
+  dataset: kolektorsdd
+  folds_file: data/splits/kolektorsdd_folds.json   # leakage-safe 3-fold split by part (Phase 4-1)
+  canvas: [1296, 512]       # native resolution, top-left placement, zero padding; padding never counts
+  normalization: mean and std of the valid pixels of each fold's training images
+
+model:
+  architecture: unet        # four down-sampling stages, transposed-convolution up-sampling, skip concatenation
+  in_channels: 1
+  base: 32                  # 7,762,465 parameters
+  depth: 4
+
+training:
+  mode: full                # whole canvases (native-resolution tiles were tried and rejected in the pilot)
+  batch: 4
+  epochs: 150               # steps = 150 x ceil(training images / 4)
+  optimizer: adamw_fused
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  warmup_frac: 0.02         # linear warm-up, then linear decay to zero at the end
+  grad_clip: 0.0            # none (clipping at 1.0 was checked and rejected)
+  dice_weight: 0.0          # lambda chosen by the stage 1 study: BCE only
+  threshold: 0.5            # validation threshold during training
+  patience: 0               # no early stopping
+  augmentation: horizontal and vertical flips, gain 0.9 to 1.1, bias -0.05 to 0.05
+  execution: bfloat16 autocast, channels-last, deterministic cuDNN, torch.compile (static shapes)
+  checkpoint: best validation Dice (primary); last weights kept as the secondary model
+
+protocol:
+  lambdas: [0.0, 0.5, 1.0, 2.0]
+  default_lambda: 1.0
+  seed_study: 0
+  seeds_main: [1, 2, 3, 4]
+  folds: [0, 1, 2]
+  lambda_rule_margin: 0.02  # another lambda replaces the default only if its late Dice is higher by this much
+  lambda_rule_fp_slack: 2.0 # and its late false-positive images are at most this many above the default's
+
+threshold_rule:
+  grid_step: 0.05           # 0.05, 0.10, ..., 0.95
+  tie: 0.002                # among thresholds within this of the best pooled Dice, the one closest to 0.5
+  default: 0.5
+  scope: per fold, from that fold's own validation images, five seeds pooled
+
+outputs:
+  run_folder: experiments/logs/unet_main

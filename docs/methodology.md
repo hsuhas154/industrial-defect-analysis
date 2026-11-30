@@ -270,6 +270,54 @@ percent of the training split, class-stratified subsets, for CNNs and
 classical models). Like the classical ablations, they report validation
 macro-F1 only, over three seeds; the test split is never used.
 
+## Stage F: defect segmentation with U-Net (KolektorSDD)
+
+**Model** (`idefect.models.unet`): U-Net with four encoder stages of two 3x3
+convolutions (batch norm, ReLU) and 2x2 max pooling, widths doubling from 32;
+a bottleneck; a decoder of 2x2 transposed convolutions, concatenation with the
+encoder map of the same size (skip connection) and two 3x3 convolutions; a 1x1
+convolution gives one logit per pixel (7,762,465 parameters). Skip connections
+carry the fine spatial detail that pooling removes, which a crack a few pixels
+wide needs.
+
+**Data at native resolution** (`idefect.data.kolektor_seg`): images are never
+resized. Each image is placed at the top left of a 1296 x 512 canvas, and a
+valid-pixel mask keeps the padding out of every loss and metric. A fold's
+training, validation and test images live on the GPU as uint8, so no data
+loader is needed. Normalization uses the valid pixels of the fold's training
+images only.
+
+**Loss** (`idefect.training.train_unet`): BCE over valid pixels plus lambda
+times a soft Dice computed per image and only on images that contain defect
+pixels. A batch-wide Dice with +1 smoothing makes "predict nothing" the
+cheaper state on defect-free batches (it equals P / (P + 1) there); the first
+pilot collapsed into it, and the per-image form removes the incentive. lambda
+was chosen by a study (0 won: BCE only).
+
+**Training**: whole canvases, batch 4, AdamW 1e-3 with weight decay 1e-4,
+linear warm-up over 2 percent of the steps and linear decay to zero at the end
+of a fixed budget (150 epochs), flips and brightness/contrast jitter, no
+gradient clipping, no early stopping. Execution: bfloat16 autocast,
+channels-last, deterministic cuDNN, `torch.compile` with static shapes, fused
+AdamW; the allocator is capped at what the GPU can hold.
+
+**Protocol** (`idefect.training.unet_protocol`, `scripts/unet_main.py`): stage 1
+trains every lambda on every fold with one seed; a rule fixed in advance picks
+lambda from the mean last-quarter validation Dice (a margin of 0.02 is needed
+to replace the default); stage 2 trains the chosen lambda with four more seeds.
+Every run is deterministic and saved on completion, so the 24 runs can be
+spread over sessions; a later session must first reproduce a finished run
+exactly, and the protocol, settings and fold file are pinned in a manifest.
+
+**Threshold and test** (`idefect.evaluation.segmentation`,
+`scripts/unet_threshold.py`, `scripts/unet_test_eval.py`): each fold's decision
+threshold is chosen on that fold's own validation images (five seeds pooled,
+the default 0.5 kept unless another threshold beats it by more than 0.002);
+other folds' validation images are excluded because they contain this fold's
+test parts. The test evaluation runs once, after the thresholds are written,
+and reports both 0.5 and the chosen threshold, for the best-validation
+checkpoint (primary) and the last weights (secondary, declared beforehand).
+
 ## Evaluation
 
 `idefect.evaluation` reports, on the held-out test split:

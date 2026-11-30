@@ -697,3 +697,256 @@ On NEU with a leakage-free split:
 * Latency was measured on one laptop with other software running; batch-1
   timings vary by up to about 40 percent between rounds, which the reported
   ranges show.
+
+## 21. Phase 4-2 setup: U-Net defect segmentation on KolektorSDD
+
+Phase 4 asks whether a network can say *where* a defect is, not only *what*
+it is. KolektorSDD (399 images of electrical commutators, 52 with a pixel
+mask) is split into the three corrected folds of Phase 4-1 (whole parts per
+fold, related parts kept together). Every fold has its own training,
+validation and test parts:
+
+| Fold | Training images | Validation images (defective) | Test images (defective) |
+|---|---|---|---|
+| 0 | 192 | 48 (6) | 143 (20) |
+| 1 | 208 | 47 (6) | 128 (16) |
+| 2 | 216 | 55 (7) | 112 (14) |
+
+* **Model:** U-Net (Ronneberger et al. 2015) with four down-sampling stages,
+  transposed-convolution up-sampling and skip concatenation, width 32
+  (7,762,465 parameters), one logit per pixel.
+* **Native resolution:** images are never resized. Each image (500 px wide,
+  1,235 to 1,285 px high) is placed at the top left of a 1296 x 512 canvas;
+  a valid-pixel mask makes sure the padding never enters a loss or a metric.
+  Thin cracks a few pixels wide would be blurred by any down-scaling.
+* **Training:** whole canvases, batch 4, AdamW (learning rate 1e-3, weight
+  decay 1e-4), 2 percent linear warm-up then linear decay to zero, 150 epochs,
+  flips and brightness/contrast jitter, normalization with the mean and
+  standard deviation of each fold's training pixels only.
+* **Execution:** bfloat16 autocast, channels-last, deterministic cuDNN,
+  `torch.compile` and fused AdamW: 13 percent faster training and 35 percent
+  faster validation than plain eager execution, with bit-identical repeat
+  runs (`scripts/unet_execution_test.py`). CUDA graphs gave nothing more.
+  The allocator is capped at what the 8 GB laptop GPU can hold, so an
+  overflow raises an error instead of silently spilling into system memory
+  (which, under WSL, made the GPU crawl at full utilization).
+* **Metrics:** pixel Dice (F1 of the defect pixels) over all valid pixels of
+  a set, so false detections on normal images lower it; IoU, pixel precision
+  and recall; the number of normal images with any predicted defect pixel;
+  and image-level detection (an image is flagged when any pixel is).
+* **Rule:** every choice below is made on validation images; each fold's
+  test images were evaluated once, after everything was fixed.
+
+## 22. Pilots: the loss, tiles and the schedule (fold 0, validation only)
+
+**Pilot 1 found a loss bug.** The first loss was BCE plus a soft Dice
+computed over the whole batch with +1 smoothing. On a batch without any
+defect pixel that Dice term equals P / (P + 1), P being the summed
+probability over about 650,000 pixels, so any residual probability costs
+almost 1, and predicting nothing at all scores better than a working
+segmenter. All four whole-image runs collapsed into exactly that (no
+predicted pixel for 10 to 113 consecutive validations; three never
+recovered); the training
+loss during collapse (0.428 to 0.468) matched the share of training batches
+that contain a defect pixel (0.414), the loss predicted for a model that
+predicts nothing. **Fix:** the Dice term is computed per image and only on
+images that contain defect pixels; background is left to the BCE, a proper
+scoring rule. With the fix no run collapsed again (0 of 12 in pilot 2, 0 of
+28 afterwards).
+
+![Pilot 1: every run, and the predicted loss of a collapsed model](figures/unet_pilot1_collapse.png)
+
+**Pilot 2 tested two speed-ups** against whole images for 150 epochs, with
+rules fixed before the run (no collapse; best 5-check moving average of Dice,
+"MA5", within max(seed spread, 0.02) of the reference; false-positive
+images within max(spread, 2)):
+
+| Configuration | MA5 Dice, seeds 0 / 1 | Mean | FP images in window | Time per run | Collapse | Dice | False alarms |
+|---|---|---|---|---|---|---|---|
+| full_150 (whole images, 150 epochs) | 0.7334 / 0.7116 | 0.7225 | 1.1 | 20.1 min | pass | pass | pass |
+| full_75 (half the steps) | 0.6774 / 0.6711 | 0.6743 | 4.5 | 10.0 min | pass | fail | fail |
+| tiles_eq (512-row tiles, 1 in 3 on a defect) | 0.5133 / 0.5370 | 0.5251 | 16.1 | 8.6 min | pass | fail | fail |
+| tiles_eq_pc (with prior correction) | 0.5205 / 0.4964 | 0.5085 | 18.3 | 8.6 min | pass | fail | fail |
+| tiles_half | 0.4125 / 0.4386 | 0.4255 | 22.8 | 4.3 min | pass | fail | fail |
+| tiles_half_pc | 0.4205 / 0.4208 | 0.4207 | 24.7 | 4.3 min | pass | fail | fail |
+
+* **Native-resolution tiles train faster but false-alarm far more.** Tiles
+  centred on defects (as in nnU-Net's foreground oversampling) show the
+  network much less normal surface; false-positive images rise from 1.1 to
+  16 to 25 of 42, and fall as exposure to normal surface grows. Reweighting
+  the BCE to undo the tile class shift (prior correction) did not help.
+* **The schedule cannot be halved:** 75 epochs lose 0.048 MA5 and
+  quadruple the false alarms.
+* **No early stopping:** the best checks came at 83 to 94 percent of
+  training, and early checks did not predict the final ranking.
+
+![Pilot 2: every run](figures/unet_pilot2_curves.png)
+
+## 23. Checks: gradient clipping and 300 epochs (fold 0, validation only)
+
+Two more candidates were checked against the pilot reference, with rules set
+before the run. Training is deterministic, so the reference was first
+retrained for 480 steps and reproduced every logged value exactly. The
+last-quarter mean Dice ("late Dice") was added in the analysis, because the
+best moving average is a maximum over about 150 noisy checks.
+
+| Configuration | MA5 Dice, seeds 0 / 1 | Late Dice, seeds 0 / 1 | Late FP images, seeds 0 / 1 |
+|---|---|---|---|
+| full_150 (reference) | 0.7334 / 0.7116 | 0.7244 / 0.7028 | 2.11 / 1.03 |
+| gradient norm clipped at 1.0 | 0.7326 / 0.7178 | 0.7168 / 0.7040 | 6.29 / 1.95 |
+| 300 epochs | 0.7739 / 0.7069 | 0.7450 / 0.6822 | 3.43 / 5.24 |
+
+* **Clipping: rejected.** Dice is unchanged (within 0.008), false alarms
+  rise in both seeds. It reduced the large Dice dips (5 against 9), but every
+  dip in every run happens before epoch 85, never where checkpoints are
+  chosen, and some dips came with gradient norms below 1.0.
+* **300 epochs: rejected.** One seed gains, the other loses; the late Dice
+  means are identical (0.7136 and 0.7136). Seed 1 overfits (training loss
+  0.062 to 0.050, validation loss 0.200 to 0.220, false alarms up), and the
+  seed spread triples. Doubling every run (8.6 to 17 h) is not justified.
+
+![Checks, every curve by seed](figures/unet_checks_curves.png)
+
+## 24. Loss-weight study (stage 1: every fold, seed 0, validation only)
+
+Loss = BCE + lambda x Dice (Dice on images with defects only), lambda in
+{0, 0.5, 1, 2}. Rule fixed before the study: the late Dice averaged over the
+folds decides; another lambda replaces lambda = 1 (the equal-weight sum used
+in the pilots and in nnU-Net) only if it gains at least 0.02, has no
+collapse and at most 2 more false-positive images.
+
+| lambda | Late Dice, folds 0 / 1 / 2 | Mean | Late FP images (mean) | Precision, folds 0 / 1 / 2 | Recall, folds 0 / 1 / 2 | Large dips per run |
+|---|---|---|---|---|---|---|
+| 0 (BCE only) | 0.6892 / 0.8324 / 0.7777 | **0.7664** | **2.76** | 0.977 / 0.760 / 0.781 | 0.533 / 0.917 / 0.774 | 4.7 |
+| 0.5 | 0.6783 / 0.7413 / 0.7565 | 0.7254 | 9.46 | 0.965 / 0.603 / 0.715 | 0.523 / 0.946 / 0.802 | 12.0 |
+| 1 | 0.7244 / 0.7218 / 0.7641 | 0.7368 | 12.04 | 0.960 / 0.556 / 0.718 | 0.582 / 0.943 / 0.816 | 11.3 |
+| 2 | 0.6900 / 0.7385 / 0.7485 | 0.7257 | 13.12 | 0.837 / 0.597 / 0.690 | 0.586 / 0.937 / 0.816 | 10.3 |
+
+**The rule chose lambda = 0 (BCE only), +0.0297 over lambda = 1.**
+
+* **The Dice term buys a little recall for a lot of precision**, in every
+  fold: recall +0.03 to +0.05, precision down to 0.56 to 0.60 on fold 1.
+  False-positive images rise with lambda. The Dice term acts only on images
+  with defects, so spurious detections on normal images are penalized by the
+  BCE alone; a larger lambda shifts the balance toward covering defects.
+  The finding is about this formulation, not soft Dice in general.
+* **BCE only is the most stable**: 4.7 large Dice drops (> 0.15 between
+  checks) per run against 10 to 12.
+* **The choice rests on fold 1.** lambda = 0 wins folds 1 and 2; lambda = 1
+  wins fold 0 (0.7244 against 0.6892). Leaving fold 1 out, the two would tie
+  and the default would be kept. The false-alarm advantage holds in all three
+  folds.
+
+![Loss-weight study: last-quarter statistics and precision against recall](figures/unet_study_full_summary.png)
+
+## 25. Main runs (stage 2: lambda 0, five seeds per fold, validation only)
+
+Seeds 1 to 4 were added for every fold (with stage 1's seed 0, five per
+fold). The 24 runs (8.49 h of training) were spread over four sessions to
+spare the laptop; every run is a deterministic, self-contained computation,
+and each later session first retrained the first finished run for 10 epochs
+and had to reproduce it exactly. The lambda = 1, fold 0, seed 0 run also
+reproduced the pilot run with the same settings, trained two days earlier,
+in all 150 checks.
+
+| Fold | Best-check Dice | Late Dice | Last-weights Dice | Late FP images |
+|---|---|---|---|---|
+| 0 | 0.7556 +- 0.0128 | 0.6853 +- 0.0196 | 0.6973 +- 0.0193 | 0.40 |
+| 1 | 0.8606 +- 0.0044 | 0.8261 +- 0.0148 | 0.8408 +- 0.0179 | 4.16 |
+| 2 | 0.7935 +- 0.0051 | 0.7731 +- 0.0061 | 0.7739 +- 0.0099 | 2.65 |
+
+* The seed spread (0.006 to 0.020 late Dice) matches the 0.022 measured in
+  the checks, so the 0.02 margin of the lambda rule was the right size.
+* The fold differences are not seed noise: all five lambda-0 seeds lie below
+  the lambda-1 run on fold 0 and above it on fold 1. Fold 0 is limited by
+  missed defect pixels (precision 0.976, recall 0.530), fold 1 by false
+  alarms.
+
+![Main runs: five seeds per fold](figures/unet_main_summary.png)
+
+## 26. Decision threshold (validation only)
+
+Rule (fixed before any test image was used): per fold, from that fold's own
+validation images, pixel counts of the five checkpoints summed, thresholds
+0.05 to 0.95, the highest Dice; among thresholds within 0.002 of it, the one
+closest to 0.5. Validation images of other folds were not pooled: each
+fold's test parts appear in the other folds' validation sets.
+
+| Fold | Chosen | Within the tie | Pooled validation Dice at 0.5 | at chosen | Precision | Recall |
+|---|---|---|---|---|---|---|
+| 0 | **0.25** | 0.20, 0.25 | 0.7556 | 0.7937 | 0.954 to 0.862 | 0.626 to 0.735 |
+| 1 | 0.50 | 0.50, 0.55, 0.60 | 0.8606 | 0.8606 | 0.835 | 0.887 |
+| 2 | 0.50 | 0.50, 0.55, 0.60 | 0.7935 | 0.7935 | 0.798 | 0.789 |
+
+Every checkpoint first reproduced the validation counts logged at its best
+check exactly. A calibrated model would put the Dice-optimal threshold near
+half the best Dice (about 0.40; Lipton et al. 2014); the observed optima
+(0.25, 0.5 to 0.6) do not, so the probabilities are not calibrated in that
+sense. Checkpoints were also chosen by Dice at 0.5 on the same images, which
+favours 0.5.
+
+![Thresholds per fold](figures/unet_thresholds_curves.png)
+
+## 27. Test result (evaluated once, five seeds per fold)
+
+| Fold | Test images (defective) | Dice at 0.5 | Dice at chosen threshold | Last weights, 0.5 | IoU at 0.5 | Precision / recall at 0.5 | Image detection / normal images clean | FP images |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 143 (20) | 0.7184 +- 0.0151 | 0.7043 +- 0.0234 (0.25) | 0.7152 +- 0.0127 | 0.5608 | 0.745 / 0.695 | 1.000 / 0.920 | 9.8 of 123 |
+| 1 | 128 (16) | 0.8066 +- 0.0079 | same (0.5) | 0.8132 +- 0.0145 | 0.6759 | 0.861 / 0.760 | 1.000 / 0.968 | 3.6 of 112 |
+| 2 | 112 (14) | 0.7400 +- 0.0134 | same (0.5) | 0.7299 +- 0.0259 | 0.5874 | 0.861 / 0.649 | 0.957 / 0.957 | 4.2 of 98 |
+| Mean | | **0.7550** | 0.7503 | 0.7528 | 0.6080 | 0.823 / 0.701 | 0.986 / 0.948 | |
+
+* **The localization is close to the annotation ceiling.** Two independent
+  annotations of the same KolektorSDD cracks (the byte-identical twin parts,
+  `docs/dataset_notes.md`) agree with Dice 0.775 and 0.795; the U-Net reaches
+  0.755 on average and 0.807 on fold 1. 98.6 percent of defective test
+  images get at least one detected pixel; 94.8 percent of normal images stay
+  clean.
+* **Best-check validation Dice overstated test Dice in all 15 models**
+  (by 0.048 on average). The late validation Dice (0.7615 averaged over
+  folds) was within 0.007 of test: the reason the lambda rule used it.
+* **The fold-0 threshold did not transfer.** 0.25 lowered test Dice in all
+  five seeds (by 0.005 to 0.025). Fold 0's validation normal images were
+  easier than its test normal images: at 0.5, 2.9 percent of validation
+  normal images got a false detection against 8.0 percent on test (precision
+  0.954 against 0.745), so a threshold tuned on 6 defective and 42 normal
+  images traded precision it did not have on test. Both numbers are
+  reported; the threshold is not re-chosen from the test result.
+* **Picking the best check added nothing measurable:** the last weights
+  score the same on test (0.7528 against 0.7550, well inside the seed
+  spread). On validation the best check had looked 0.033 better, which was
+  the optimism of choosing the maximum of about 150 checks on 6 defective
+  images.
+* **Defect size does not decide success.** Per-image Dice averages 0.746
+  below the median defect size (3,420 px) and 0.756 above it; 3 of 250
+  image-seed pairs miss a defect entirely.
+* **Typical failures** (`figures/unet_failures_fold<k>.png`): the faint end
+  of a long crack is missed while its clear end is found (`kos08/Part2`,
+  `kos12/Part5`); an annotation drawn as a broad region around a thin crack
+  (`kos38/Part0` and its second capture `kos39/Part6`, both among fold 0's
+  worst); a rare blob-shaped defect instead of a crack (`kos14/Part7`); false
+  alarms are small dark specks or edge regions of normal surface.
+
+![Test against validation](figures/unet_test_summary.png)
+
+![Test images: best, middle and worst per fold (seed with the median test Dice)](figures/unet_overlays.png)
+
+![Per-image Dice against defect size](figures/unet_dice_vs_size.png)
+
+![Fold 0 test failures: overlay and probability map](figures/unet_failures_fold0.png)
+
+## 28. Phase 4-2 limitations
+
+* Validation sets hold 6 or 7 defective images per fold. Choices made on
+  them (checkpoint, threshold) carry a lot of noise; the threshold result
+  shows it directly. The decisions that held up on test were the ones made
+  from averages over many checks and folds.
+* The lambda study used one seed per lambda; the fold-0 preference for
+  lambda = 1 is real (all five lambda-0 seeds lie below it) but its size is
+  measured on one lambda-1 run.
+* Pixel Dice over a whole set weights large defects more than small ones;
+  per-image Dice is reported separately.
+* Annotations differ in style (thin crack outlines against broad regions);
+  two annotations of the same defect agree with Dice 0.78 to 0.80, which
+  caps what any model can score.
+* All training ran on one laptop GPU (8.49 h for the 24 main runs).
