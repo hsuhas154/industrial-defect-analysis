@@ -77,7 +77,8 @@ def main():
     ax[2].set(title=f"wrong test images (of {len(y):,}) per seed", ylabel="errors")
     ax[2].grid(alpha=0.3, axis="y")
     handles, labels = ax[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="outside lower center", ncol=len(labels), fontsize=11, frameon=False)
+    fig.legend(handles, labels, loc="outside lower center", ncol=len(labels), fontsize=11, frameon=False,
+               title="one colour per seed, the same in all three panels (lines and bars)", title_fontsize=11)
     fig.suptitle("DAGM detection: validation against test, and the test errors of each seed", fontsize=14)
     fig.savefig(FIG / "dagm_test_summary.png", dpi=DPI)
     plt.close(fig)
