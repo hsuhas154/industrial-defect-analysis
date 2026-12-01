@@ -1,0 +1,57 @@
+# DAGM 2007 detection (Phase 4-3): the settings of the reported runs, in one place.
+# The code holds the same values (DagmTrainConfig, idefect.training.dagm_protocol,
+# idefect.evaluation.segmentation for the threshold grid); tests/test_dagm_config.py fails if this file
+# and the code differ.
+
+data:
+  dataset: dagm2007
+  split_file: data/splits/dagm_split.json   # official Test side = test; 20 % of each class's Train side = validation
+  native_size: 512
+  resize: pixel-area averaging (OpenCV INTER_AREA), once, when a model trains below 512 px
+  sizes: {train: 6440, val: 1610, test: 8050}
+  defective: {train: 837, val: 209, test: 1054}
+
+task: one binary classifier (normal / defective) for all ten classes
+
+models:
+  - {arch: custom_cnn, finetune: full}          # from scratch, 93,154 parameters; failed in the pilot
+  - {arch: resnet18_imagenet, finetune: full}   # ImageNet, 11,177,538 parameters
+
+training:
+  epochs: 30
+  batch: 64                 # largest of (64, 32) that fits every pilot configuration (scripts/dagm_timing.py)
+  optimizer: adamw_fused
+  lr: 1.0e-3
+  backbone_lr_mult: 0.1     # pretrained layers learn 10 times slower
+  weight_decay: 1.0e-4
+  warmup_frac: 0.02         # linear warm-up, then linear decay to zero at the end
+  dropout: 0.3
+  augmentation: per-image horizontal flip, vertical flip, 90-degree rotation
+  execution: bfloat16 autocast, channels-last, deterministic cuDNN
+  compile_pilot: true
+  compile_main: false       # compiled ResNet-18 is not reproducible across processes (dagm_protocol.py)
+  primary_model: final weights
+  secondary_model: lowest validation balanced error rate (threshold 0.5)
+
+protocol:
+  sizes: [256, 512]
+  pilot_seeds: [0, 1]
+  main_seeds: [0, 1, 2, 3, 4]
+  batches: [64, 32]
+  size_rule_min_gain: 0.005 # 512 px only if it lowers mean validation BER by max(256 px seed spread, this)
+  failed_below_ap: 0.5      # a configuration with final validation AP below this has failed
+  decided: {custom_cnn: failed, resnet18_imagenet_full: 256}
+
+threshold_rule:
+  grid_step: 0.05           # 0.05, 0.10, ..., 0.95
+  tie: 0.002                # among thresholds within this of the best pooled F1, the one closest to 0.5
+  default: 0.5
+  scope: "per model, from validation, five seeds pooled (classical models: their own predictions)"
+
+classical:
+  features: lbp+glcm        # 102 numbers per image, computed on the 512 px image
+  classifiers: [logreg, svm, random_forest]
+  cv: "5-fold, stratified by DAGM class and defect flag, scoring balanced accuracy, training split only"
+
+outputs:
+  run_folder: experiments/logs/dagm

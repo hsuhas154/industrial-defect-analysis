@@ -4,9 +4,12 @@ This document records what was run, how, and what the results mean. Every
 number here is produced by the scripts in `scripts/` and can be regenerated
 with `bash scripts/run_all.sh`; the raw metrics live in
 `experiments/results/` and the run log in `experiments/logs/runs.csv`. The
-notebooks (`notebooks/01` to `05`) show the same results with their code.
+notebooks (`notebooks/01` to `07`) show the same results with their code.
 Sections 1 to 12 cover the classical branch and the first CNN (Phase 2);
-sections 13 to 19 the CNN architecture study and transfer learning (Phase 3).
+sections 13 to 20 the CNN architecture study and transfer learning (Phase 3);
+sections 21 to 28 U-Net segmentation on KolektorSDD (Phase 4-2); sections 29
+to 35 defect detection on DAGM 2007 (Phase 4-3). The Phase 4 runs keep their
+records in `experiments/logs/`.
 
 ## 1. Setup
 
@@ -950,3 +953,237 @@ favours 0.5.
   two annotations of the same defect agree with Dice 0.78 to 0.80, which
   caps what any model can score.
 * All training ran on one laptop GPU (8.49 h for the 24 main runs).
+
+## 29. Phase 4-3 setup: defect detection on DAGM 2007
+
+Can one network tell normal from defective images across ten different
+textures, does ImageNet pretraining still matter with thousands of training
+images, and does the input need the full 512 px? DAGM 2007 (ten synthetic
+textures, 512 x 512 grayscale, a defect marked by a coarse ellipse) is split as
+in Phase 4-1: the official Test side is the test set; 20 percent of each
+class's Train side, stratified by the defect flag, is the validation set.
+
+| Set | Images | Defective |
+|---|---|---|
+| Training | 6,440 | 837 |
+| Validation | 1,610 | 209 |
+| Test (official Test side) | 8,050 | 1,054 |
+
+* **Task:** one binary classifier for all ten classes (defective or normal);
+  the defect ellipse covers a median 1.5 percent of the image.
+* **Models:** the custom CNN of Phase 2 trained from scratch (93,154
+  parameters) and ResNet-18 from ImageNet, fully fine-tuned (11,177,538
+  parameters; the cheapest Phase 3 transfer model within one test image of
+  the best). The classical baseline is the NEU winner: multi-scale LBP
+  histograms + GLCM statistics (102 numbers per image) with logistic
+  regression, an RBF SVM and a random forest.
+* **Training:** the Phase 3 recipe. AdamW (learning rate 1e-3, pretrained
+  layers 10 times slower, weight decay 1e-4), cross-entropy, 2 percent linear
+  warm-up then linear decay to zero, 30 epochs (about 3,000 steps at batch 64,
+  the step count of the Phase 3 recipe on NEU), flips and 90-degree
+  rotations, images resized by pixel-area averaging. Execution: bfloat16
+  autocast, channels-last, deterministic cuDNN, fused AdamW, the allocator
+  capped at what the GPU can hold.
+* **Metrics:** ROC-AUC and average precision (AP, threshold-free; AP is the
+  more informative with 13 percent defective images); at a threshold, the
+  balanced error rate (BER, the mean of the miss rate and the false-alarm
+  rate, insensitive to the class ratio), sensitivity, specificity, F1 of the
+  defective class and the number of wrong images, overall and per DAGM class.
+* **Rules** (`src/idefect/training/dagm_protocol.py`, written before the first
+  run): the batch is the largest of 64 and 32 that fits every pilot
+  configuration; per model, 256 px is kept unless 512 px lowers the mean
+  validation BER at 0.5 of the final weights by at least max(spread of the two
+  256 px seeds, 0.005), about two missed defective images; a configuration
+  with validation AP below 0.5 has failed. The final weights are the primary
+  model (the learning rate has decayed to zero), the lowest-validation-BER
+  checkpoint the secondary. The test set is read by one script, once.
+
+## 30. Timing and pilot (validation only)
+
+**Timing** (`scripts/dagm_timing.py`, 20 and 100 steps on the full training
+set, measured between warm runs): batch 64 fits every configuration (peak 1.1
+to 5.3 GB of 8 GB), and every configuration repeats bit for bit. 512 px costs
+four times 256 px (0.18 against 0.05 s per step). The custom CNN is as slow as
+ResNet-18 at the same size: it keeps full resolution through its first
+convolution, while ResNet-18 down-samples by 4 at once.
+
+**Pilot** (two seeds per configuration, 0.83 h):
+
+| Model | Size | BER seeds 0 / 1 | Mean BER | Mean AP | Wrong images seeds 0 / 1 (of 1,610) |
+|---|---|---|---|---|---|
+| Custom CNN | 256 | 0.5000 / 0.5000 | 0.5000 | 0.165 | 209 / 209 |
+| Custom CNN | 512 | 0.5000 / 0.5000 | 0.5000 | 0.160 | 209 / 209 |
+| ResNet-18 (ImageNet) | 256 | 0.0099 / 0.0048 | 0.0074 | 0.9997 | 5 / 2 |
+| ResNet-18 (ImageNet) | 512 | 0.0048 / 0.0000 | 0.0024 | 1.0000 | 2 / 0 |
+
+* **The custom CNN failed at both sizes** (AP 0.15 to 0.17, AUROC 0.51 to
+  0.55): it predicts "normal" for every image. Its final training loss (0.385
+  to 0.386) equals the entropy of the 13 percent defect prior (0.386): the network
+  learned the class frequency and nothing else. Its receptive field is 22 px
+  (three 3 x 3 convolutions, each followed by 2 x 2 pooling), and a global
+  average over the whole image follows; a defect covering 1.5 percent of the
+  image is a small local change that the average dilutes below the texture's
+  own variation. On NEU a defect fills most of the 200 px image, so the same
+  network worked there. By the rule, it has no main runs and is reported as
+  failed.
+* **Size: 256 px, a near tie.** 512 px lowered the mean BER by 0.0050; the
+  rule asked for 0.0051 (the 256 px seed spread). Three validation images
+  separate the two sizes; 512 px would cost four times the compute.
+
+![Pilot curves: every run](figures/dagm_pilot_curves.png)
+
+## 31. Classical baseline (validation only)
+
+LBP + GLCM features on the full 512 px images; hyperparameters by 5-fold
+cross-validation on the training split (folds stratified by class and defect
+flag, scoring balanced accuracy); refitted on the whole training split.
+
+| Classifier | Chosen | CV balanced accuracy | Validation AP | AUROC | Defects missed at 0.5 (of 209) | False alarms at 0.5 (of 1,401) |
+|---|---|---|---|---|---|---|
+| Logistic regression | C 100 | 0.540 | 0.288 | 0.638 | 190 | 7 |
+| RBF SVM | C 100, gamma 1/34 | 0.565 | 0.505 | 0.814 | 166 | 6 |
+| Random forest | unlimited depth, 30 percent of features per split | 0.545 | 0.313 | 0.672 | 189 | 3 |
+
+**Global texture statistics do not see a small local defect.** A histogram
+of the whole image changes by 1.5 percent of its counts when 1.5 percent of
+the pixels change, less than the variation between normal images of the same
+texture. The texture won on NEU for the same reason it loses here: NEU
+defects *are* textures that fill the image.
+
+## 32. Main runs and a reproducibility finding (validation only)
+
+ResNet-18 at 256 px, seeds 0 to 4 (0.23 h over two sessions).
+
+**Compiled ResNet-18 is not reproducible across processes.** The first main
+session stopped itself: its seed 0 run differed from the pilot's seed 0 run
+from epoch 1, with the same settings. The cause, found by repeating the first
+epoch in fresh processes: compiled (`torch.compile`) ResNet-18 training picks
+one of two kernel variants once per process at run time. With the default
+settings 19 of 24 processes gave one epoch-1 loss and 5 the other; the split
+remained with Python's hash seed fixed (4 and 2 of 6) and in the compiler's
+deterministic mode (5 and 1 of 6, with its own pair of values). Eager
+execution gave one value in 6 of 6 processes. The main runs are therefore
+eager (8 percent slower, 2.8 against 2.6 min per run), and so is the test
+inference. Each compiled pilot run is a valid run of its setting (the variant
+only changes the floating-point rounding path, like a different summation
+order), so the pilot decision stands; the U-Net was not affected (its
+repeat runs were bit-identical across processes). The aborted compiled
+session is kept in `experiments/logs/dagm/main_aborted_compiled`. The second
+eager session first retrained seed 0 for three epochs and reproduced every
+logged value.
+
+| Seed | BER at 0.5 | AP | Wrong images (of 1,610) | Missed / false alarms | Best epoch |
+|---|---|---|---|---|---|
+| 0 | 0.0096 | 0.9994 | 4 | 4 / 0 | 19 |
+| 1 | 0.0072 | 0.9988 | 3 | 3 / 0 | 19 |
+| 2 | 0.0048 | 0.9964 | 2 | 2 / 0 | 27 |
+| 3 | 0.0123 | 0.9964 | 6 | 5 / 1 | 18 |
+| 4 | 0.0120 | 0.9984 | 5 | 5 / 0 | 16 |
+| Mean | 0.0092 +- 0.0032 | 0.9979 +- 0.0014 | 4.0 | | |
+
+19 of the 20 errors are missed defects: the network ranks almost perfectly
+(AUROC 0.998 to 0.9999) but sits on the cautious side of 0.5. Training settles
+by epoch 15 to 20 with no late instability.
+
+![Main runs: five seeds](figures/dagm_main_curves.png)
+
+## 33. Decision threshold (validation only)
+
+Rule (the KolektorSDD rule, fixed before any test image was read): per model,
+validation counts of the five seeds summed, thresholds 0.05 to 0.95, the
+highest F1 of the defective class; among thresholds within 0.002 of it, the
+one closest to 0.5. Classical models use their own validation predictions.
+
+| Model | Chosen | Pooled validation F1 at 0.5 | at chosen | Best (threshold) |
+|---|---|---|---|---|
+| ResNet-18, final weights (primary) | **0.35** | 0.9903 | 0.9908 | 0.9928 (0.10) |
+| ResNet-18, best checkpoint (secondary) | 0.50 | 0.9918 | 0.9918 | 0.9928 (0.25) |
+| Logistic regression | 0.15 | 0.162 | 0.283 | 0.283 (0.15) |
+| SVM | 0.15 | 0.333 | 0.422 | 0.422 (0.15) |
+| Random forest | 0.20 | 0.172 | 0.313 | 0.313 (0.20) |
+
+Both ResNet-18 F1 curves are flat (final weights: 0.05 to 0.35 within 0.002
+of the best; best checkpoint: 0.10 to 0.55), so the rule picks the end closest
+to 0.5. For the final weights the gain over 0.5 is one wrong image in the
+five seeds' 8,050 validation predictions (4.0 to 3.8 per seed).
+
+## 34. Test result (evaluated once)
+
+| Model | AP | AUROC | BER | Wrong images (of 8,050) | Sensitivity | Specificity |
+|---|---|---|---|---|---|---|
+| ResNet-18, final weights, threshold 0.5 | 0.9961 +- 0.0010 | 0.9987 | 0.0107 +- 0.0014 | 22.8 | 0.9787 | 0.9999 |
+| ResNet-18, final weights, threshold 0.35 | same | same | **0.0100 +- 0.0013** | 21.8 | 0.9801 | 0.9999 |
+| ResNet-18, best checkpoint, threshold 0.5 | 0.9953 +- 0.0017 | | 0.0121 +- 0.0020 | 26.2 | 0.9759 | 0.9999 |
+| LBP + GLCM + SVM, threshold 0.15 | 0.468 | 0.794 | 0.368 | 1,156 | 0.327 | 0.936 |
+| LBP + GLCM + random forest, threshold 0.20 | 0.318 | 0.684 | 0.396 | 1,796 | 0.371 | 0.838 |
+| LBP + GLCM + logistic regression, threshold 0.15 | 0.233 | 0.594 | 0.450 | 2,529 | 0.365 | 0.734 |
+| Custom CNN | failed in the pilot (validation AP 0.16) | | | | | |
+
+ResNet-18 rows: mean +- standard deviation over five seeds.
+
+* **ResNet-18 from ImageNet solves the task; the small from-scratch CNN and
+  global texture features do not.** ResNet-18 misses 2.1 percent of defective
+  test images and flags 0.006 percent of normal ones (0.4 of 6,996 per seed).
+  The best classical model (SVM) finds a third of the defects at 6 percent
+  false alarms. The custom CNN differs from ResNet-18 in pretraining *and*
+  architecture (22 px receptive field, global averaging), and no ResNet-18
+  was trained from scratch, so this result does not say how much of the gap
+  is pretraining.
+* **Validation predicted test.** Mean BER 0.0092 on validation against 0.0107
+  on test (0.0100 at the chosen threshold). The seed spread on test (0.0014)
+  is less than half the validation spread (0.0032), as expected with five
+  times as many defective images; the best validation seed (seed 2, 2 errors) is a middle
+  seed on test.
+* **The validation threshold transferred.** 0.35 removed 0 to 2 errors per
+  seed and added none (errors per seed 20, 20, 22, 27, 25 at 0.5; 18, 20,
+  22, 25, 24 at 0.35). With 209 defective validation images the rule had
+  far more evidence than the 6 per fold on KolektorSDD, where its threshold
+  did not transfer.
+* **The best checkpoint was worse on test**, as on KolektorSDD: on
+  validation it looked better (3.4 against 4.0 errors), on test it made 3.4
+  more errors on average (26.2 against 22.8; seed 1: 33 against 20). That was
+  the optimism of picking the best of 30 checks on the same images; the
+  primary model was declared beforehand.
+* **The errors are concentrated and systematic.** Classes 5 and 8 hold 16.0
+  of the 22.4 missed defects per seed (7.5 and 6.7 percent of their defective
+  images); classes 6 and 7 have none. 1,018 of the 1,054 defective test
+  images are found by all five seeds and 11 are missed by all five (4 in
+  class 5, 6 in class 8, 1 in class 2), with probabilities of 0.001 to 0.06:
+  confidently wrong, so no threshold reaches them, and averaging the five
+  seeds' probabilities leaves 21 errors.
+* **Missed defects are small.** The median label area of defective test
+  images missed by at least three seeds is 0.63 percent of the image,
+  against 1.39 percent for those every seed finds. In class 8 the gap is
+  larger: 0.08 percent (about 210 pixels at 512 px, 52 at 256 px) against
+  0.35 percent for the class, and the ellipse labels are larger than the
+  defects they mark. The class 5 misses are faint, fine hatching in a noisy
+  texture (gallery below). Both are what averaging 2 x 2 pixels into one at
+  256 px would weaken; the pilot's 512 px runs made fewer validation errors
+  (1 against 3.5), just short of the rule's margin. This is a hypothesis
+  from the test errors, and the size is not re-chosen from them.
+
+![Validation against test, and test errors per seed](figures/dagm_test_summary.png)
+
+![ROC and precision-recall on test](figures/dagm_roc_pr.png)
+
+![Errors per DAGM class on test](figures/dagm_per_class.png)
+
+![The most confident test errors of the median seed, at native resolution (green: label ellipse)](figures/dagm_errors_resnet18_imagenet_full.png)
+
+## 35. Phase 4-3 limitations
+
+* DAGM is synthetic: ten generated textures with generated defects. Errors
+  that remain are concentrated in two classes and depend on defect size; how
+  this transfers to real surfaces is the question of Phase 4-4.
+* The size decision was a near tie (0.0050 against a needed 0.0051) made on
+  two seeds per size. The test errors suggest 512 px could help classes 5
+  and 8; that was not tested, because the test set has now been seen.
+* The custom CNN was tested in one form. A version that keeps local evidence
+  (global max pooling, or more depth before pooling) might work; it was not
+  part of the protocol. Without a ResNet-18 trained from scratch, the
+  question "does pretraining still matter with 6,440 images" is not
+  answered: the comparison mixes pretraining and architecture.
+* Labels are coarse ellipses, so defect sizes above are upper bounds and no
+  localization is scored here.
+* Compiled ResNet-18 training is not bit-reproducible across processes on
+  this software stack; the main runs and test inference are eager.

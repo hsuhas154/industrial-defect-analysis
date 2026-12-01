@@ -124,6 +124,36 @@ each fold's test images evaluated once:
 
 ![U-Net on KolektorSDD test images](docs/figures/unet_overlays.png)
 
+## Results on DAGM 2007: is there a defect? (one network, ten textures)
+
+ResNet-18 from ImageNet at 256 px, one binary classifier for all ten DAGM
+classes, five seeds; every choice made on validation and the official Test
+side (8,050 images, 1,054 defective) evaluated once:
+
+| Model | Average precision | Balanced error rate | Wrong test images | Defects found | Normal images passed |
+|---|---|---|---|---|---|
+| ResNet-18 (ImageNet), validation threshold 0.35 | **0.996 +- 0.001** | **0.0100 +- 0.0013** | 21.8 | 0.980 | 0.9999 |
+| ResNet-18 (ImageNet), threshold 0.5 | 0.996 | 0.0107 | 22.8 | 0.979 | 0.9999 |
+| LBP + GLCM + SVM (best classical) | 0.468 | 0.368 | 1,156 | 0.327 | 0.936 |
+| Custom CNN from scratch | failed (predicts "normal" for every image) | | | | |
+
+* **Global features miss small local defects.** The texture histograms that
+  won on NEU, where a defect fills the image, find a third of DAGM's defects;
+  the small custom CNN (22 px receptive field, global averaging) learned
+  only the class frequency.
+* **Validation predicted test**, and the threshold chosen on 209 defective
+  validation images held on test (it removed 0 to 2 errors per seed and added
+  none); the best-validation checkpoint again did worse on test than the
+  final weights.
+* **The remaining errors are systematic:** two of the ten classes hold 71
+  percent of the missed defects, 11 defective images are missed by every
+  seed with confidence, and missed defects are small.
+* **Compiled ResNet-18 training was not reproducible across processes** (one
+  of two kernel variants per process); the main runs are eager and reproduce
+  bit for bit across sessions.
+
+![Most confident DAGM test errors](docs/figures/dagm_errors_resnet18_imagenet_full.png)
+
 ## The central idea
 
 Two branches answer one question: *do carefully engineered classical features
@@ -173,7 +203,9 @@ the test images are genuinely new.
 | U-Net for defect segmentation at native resolution (padding masked out), per-image Dice + BCE loss | `src/idefect/models/unet.py`, `src/idefect/data/kolektor_seg.py`, `src/idefect/training/train_unet.py` |
 | Resumable U-Net protocol: loss-weight study, five seeds per fold, reproducibility probe per session, pre-registered rules | `src/idefect/training/unet_protocol.py`, `scripts/unet_main.py` |
 | Segmentation evaluation: per-fold validation threshold, one-time test evaluation, overlays and failure galleries | `src/idefect/evaluation/segmentation.py`, `scripts/unet_threshold.py`, `scripts/unet_test_eval.py`, `scripts/unet_figures.py` |
-| Notebooks: dataset exploration, classical features, classical ML, CNN architectures, transfer learning, U-Net segmentation | `notebooks/` |
+| DAGM detection: one binary CNN for ten textures, image sets resized by area, pilot rules for size and failure, resumable deterministic runs | `src/idefect/data/dagm_cls.py`, `src/idefect/training/train_dagm.py`, `src/idefect/training/dagm_protocol.py`, `scripts/dagm_runs.py` |
+| Detection metrics (AP, ROC-AUC, balanced error rate, per-class errors), classical DAGM baseline, one-time test evaluation and figures | `src/idefect/evaluation/detection.py`, `scripts/dagm_classical.py`, `scripts/dagm_test_eval.py`, `scripts/dagm_report.py` |
+| Notebooks: dataset exploration, classical features, classical ML, CNN architectures, transfer learning, U-Net segmentation, DAGM detection | `notebooks/` |
 | Unit and end-to-end tests | `tests/` |
 
 ## Repository structure
@@ -187,6 +219,7 @@ industrial-defect-analysis/
 ├── configs/
 │   ├── neu_baseline.yaml       # single source of truth for every run
 │   ├── unet.yaml               # KolektorSDD U-Net settings (checked against the code by a test)
+│   ├── dagm.yaml               # DAGM detection settings and rules (checked against the code by a test)
 │   ├── duplicate_review.yaml   # human decisions on borderline near-duplicates (NEU)
 │   └── phase4_review.yaml      # human decisions on borderline pairs (KolektorSDD, DAGM)
 ├── data/
@@ -330,6 +363,18 @@ python scripts/unet_test_report.py          # test against validation figure
 python scripts/unet_figures.py              # overlays, failure galleries, Dice against defect size
 ```
 
+DAGM detection (Phase 4-3; about 1.1 h of training):
+
+```bash
+python scripts/dagm_timing.py               # fixes the batch (memory and speed of every pilot configuration)
+python scripts/dagm_runs.py pilot           # 8 pilot runs; writes the size decision (validation only)
+python scripts/dagm_classical.py --n-jobs 16   # LBP + GLCM baseline, tuned by cross-validation
+python scripts/dagm_runs.py main            # five seeds per model that did not fail (--runs N, --status)
+python scripts/dagm_test_eval.py --dry-run  # the whole evaluation on validation; nothing written
+python scripts/dagm_test_eval.py            # thresholds from validation, then the one-time test evaluation
+python scripts/dagm_report.py               # test figures
+```
+
 ## Configuration
 
 Everything is driven by [`configs/neu_baseline.yaml`](configs/neu_baseline.yaml):
@@ -403,7 +448,13 @@ loss makes "predict nothing" more expensive than a working segmenter,
 gradient clipping and the learning-rate schedule, that the trainer is
 reproducible, the lambda and threshold rules, that runs split over sessions
 give bit-identical records and weights to one session, and that
-`configs/unet.yaml` matches the code.
+`configs/unet.yaml` matches the code. For DAGM detection it checks that the
+image sets follow the split file and resize by area, that augmentation only
+flips and rotates, the detection metrics against scikit-learn, that the
+trainer is reproducible and an early stop keeps the full schedule, the batch,
+size and failure rules (a failed model gets no main runs), that runs split
+over sessions equal one session, and that `configs/dagm.yaml` matches the
+code.
 
 ## Roadmap
 
@@ -412,7 +463,7 @@ give bit-identical records and weights to one session, and that
 | 1 | NEU baseline: data audit, preprocessing, HOG + DT / SVM, custom CNN, evaluation, error analysis, demo | done |
 | 2 | Leakage control (near-duplicates), classical branch: LBP and GLCM, Random Forest, XGBoost, logistic regression, k-NN, grouped CV tuning, ablations | done |
 | 3 | CNN study: VGG-style, ResNet, DenseNet, MobileNet, transfer learning, efficiency benchmarks, Grad-CAM | done |
-| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits and U-Net done) |
+| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net and DAGM detection done) |
 
 See [`docs/methodology.md`](docs/methodology.md) for the design rationale and
 [`docs/experiments.md`](docs/experiments.md) for detailed results.

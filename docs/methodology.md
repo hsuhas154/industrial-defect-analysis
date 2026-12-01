@@ -318,6 +318,47 @@ test parts. The test evaluation runs once, after the thresholds are written,
 and reports both 0.5 and the chosen threshold, for the best-validation
 checkpoint (primary) and the last weights (secondary, declared beforehand).
 
+## Stage G: defect detection on DAGM 2007
+
+**Question:** can one network tell normal from defective images across ten
+different textures, when the defect covers about 1.5 percent of a 512 x 512
+image?
+
+**Data** (`idefect.data.dagm_cls`): the official Test side is the test set;
+20 percent of each class's Train side (stratified by the defect flag) is the
+validation set. Images are held in memory as uint8, resized once by pixel-area
+averaging when a model trains below 512 px; augmentation is flips and
+90-degree rotations, which keep a texture a valid texture.
+
+**Models** (`idefect.training.train_dagm`): the Phase 2 custom CNN from
+scratch and ResNet-18 from ImageNet (fully fine-tuned, pretrained layers 10
+times slower), each with two outputs and cross-entropy; the classical baseline
+is LBP + GLCM with logistic regression, an RBF SVM and a random forest, tuned by
+cross-validation on the training split (`scripts/dagm_classical.py`). Training
+follows the Phase 3 recipe: AdamW, linear warm-up and decay to zero over a
+fixed 30 epochs, bfloat16 autocast, deterministic cuDNN, eager execution (the
+compiled ResNet-18 picked one of two kernel variants per process, so it was
+not reproducible across processes).
+
+**Protocol** (`idefect.training.dagm_protocol`, `scripts/dagm_runs.py`),
+fixed before the first run: a timing test fixes the batch; a pilot (two seeds,
+256 and 512 px) chooses the input size per model (256 px unless 512 px lowers
+the validation balanced error rate by at least max(seed spread, 0.005)) and
+marks a configuration with validation AP below 0.5 as failed; every model that
+did not fail is trained with five seeds. Runs are deterministic and saved on
+completion, so they can be spread over sessions; a later session must first
+reproduce a finished run exactly.
+
+**Threshold and test** (`idefect.evaluation.detection`,
+`scripts/dagm_test_eval.py`): one threshold per model from validation (five
+seeds pooled, highest F1 of the defective class, 0.5 kept unless another
+threshold beats it by more than 0.002), written to disk before any test image
+is read; then one evaluation of the test set, reporting ROC-AUC, average
+precision, and at 0.5 and at the chosen threshold the balanced error rate,
+sensitivity, specificity, F1 and the errors per DAGM class, for the final
+weights (primary) and the best-validation checkpoint (secondary, declared
+beforehand).
+
 ## Evaluation
 
 `idefect.evaluation` reports, on the held-out test split:
