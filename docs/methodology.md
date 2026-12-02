@@ -419,7 +419,12 @@ tabs look the upload up in an exact-pixel index of the datasets and say
 whether it is a training, validation or test image of that model; the NEU tab
 crops non-square images to their centred square instead of stretching them,
 never shows a confidence below 1 as 100 percent, and warns when the NEU
-models disagree more than on 95 percent of validation images.
+models disagree more than on 95 percent of validation images. The KolektorSDD
+U-Net never resizes an upload, but it reflects up to 15 columns onto its right
+side, so the image edge falls where 500 px training images ended on the
+network's 16 px grid. Without this, uploads of some widths got a false
+detection along their right edge on nearly every normal validation crop
+(`scripts/app_kolektor_alignment.py`, experiments section 43).
 
 ## Evaluation
 

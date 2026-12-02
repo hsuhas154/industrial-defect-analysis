@@ -11,7 +11,7 @@ import torch
 from idefect.inference.detect import DagmDetector, reference_warnings
 from idefect.inference.input_check import agreement, centre_square, percent
 from idefect.inference.seen import build_index, decode_gray, load_index, lookup, pixel_key, save_index
-from idefect.inference.segment import TRAIN_CANVAS, KolektorSegmenter, canvas_for
+from idefect.inference.segment import GRID, NATIVE_WIDTH, TRAIN_CANVAS, KolektorSegmenter, canvas_for, right_pad
 from idefect.models.unet import UNet
 from idefect.training.train_dagm import DagmTrainConfig, build_model
 
@@ -115,6 +115,25 @@ def test_kolektor_segmenter(tmp_path):
     small = img[:300, :200]
     rs = seg.segment(small)
     assert rs.probability.shape == small.shape and any("native resolution" in w for w in rs.warnings)
+
+
+def test_kolektor_width_alignment(tmp_path):
+    """The right edge lands where 500 px training images ended on the 16 px grid; native images are untouched."""
+    assert right_pad(NATIVE_WIDTH) == 0
+    for w in range(1, 1300):
+        assert 0 <= right_pad(w) < GRID and (w + right_pad(w)) % GRID == NATIVE_WIDTH % GRID
+    seg = KolektorSegmenter(_unet_file(tmp_path, threshold=0.5), "cpu")
+    rng = np.random.default_rng(3)
+    img = rng.integers(40, 220, (1250, 500), dtype=np.uint8)
+    np.testing.assert_array_equal(seg.probability(img), seg.probability(img, align=False))
+    for h, w in ((256, 363), (300, 299), (40, 1), (1300, 530)):
+        crop = np.ascontiguousarray(np.tile(img, (2, 2))[:h, :w])
+        p = seg.probability(crop)
+        assert p.shape == (h, w) and np.isfinite(p).all()
+    narrow = img[:256, :363]                    # the aligned path is what the app uses
+    np.testing.assert_allclose(seg.segment(narrow).probability, seg.probability(narrow))
+    np.testing.assert_allclose(seg.probability(narrow), seg.probability(
+        np.pad(narrow, ((0, 0), (0, right_pad(363))), mode="symmetric"), align=False)[:, :363], atol=1e-6)
 
 
 def test_app_tabs_detect_segment_and_seen(tmp_path, monkeypatch):

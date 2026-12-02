@@ -376,6 +376,7 @@ Launch the app:
 ```bash
 python scripts/app_models.py               # once: exports the KolektorSDD and DAGM models (validation only)
 python scripts/app_models.py --test-check  # once: the DAGM detector on test, as a check
+python scripts/app_kolektor_alignment.py   # optional: why the U-Net aligns upload widths (validation crops)
 streamlit run app/streamlit_app.py
 ```
 
@@ -520,7 +521,8 @@ code. For the app it checks the centre crop, that a confidence below 1 is
 never shown as 100 percent, the model-agreement summary, the exact-pixel seen
 index (a one-pixel change is a different image; one image cannot have two
 roles), the DAGM detector (resize warning, Grad-CAM, brightness warning) and
-the KolektorSDD segmenter (output the input's size, native-size warning),
+the KolektorSDD segmenter (output the input's size, native-size warning,
+width alignment that leaves 500 px images unchanged),
 every tab end to end with uploads, and that `configs/app.yaml` matches the
 export script.
 

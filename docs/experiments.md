@@ -10,7 +10,8 @@ sections 13 to 20 the CNN architecture study and transfer learning (Phase 3);
 sections 21 to 28 U-Net segmentation on KolektorSDD (Phase 4-2); sections 29
 to 35 defect detection on DAGM 2007 (Phase 4-3); sections 36 to 41 what makes
 that detection generalize: starting weights and input size (Phase 4-4);
-section 42 the models behind the app (Phase 4-5). The Phase 4 runs keep their
+section 42 the models behind the app and section 43 why the app aligns the
+width of KolektorSDD uploads (Phase 4-5). The Phase 4 runs keep their
 records in `experiments/logs/`.
 
 ## 1. Setup
@@ -1580,3 +1581,74 @@ best-validation weights (the Phase 4-2 primary), threshold 0.5.**
     validation images, all 20 models agree on 76.8 percent, and on 95 percent
     of images at least 80 percent of them agree. Below that, the app warns
     that the image is probably unlike the NEU training data.
+
+## 43. Phase 4-5: aligning the width of KolektorSDD uploads
+
+**What happened.** A steel-strip photo from the web, 363 x 256, uploaded to
+the KolektorSDD tab, came back with a "defect" along its whole right edge:
+3,281 pixels, highest probability 0.9999. Flipping the image left to right
+left the strip on the right, so it followed the image edge, not its content.
+
+**Why.** The U-Net halves the image four times, so it sees it on a 16 px
+grid, and the network is not shift-invariant on that grid: the same content
+looks different to it at a different position within a grid cell. Every
+training image was 500 px wide, so the boundary between image and padding
+always fell 4 px into a cell (500 mod 16 = 4). An image of another width puts
+that boundary somewhere the model has never seen it. Heights vary from 1,235
+to 1,285 px, so training covered every position vertically, and the bottom
+edge is never a problem.
+
+**The fix:** up to 15 columns are reflected onto the right of the upload, so
+its right edge lands where the training images ended; the output is cropped
+back to the upload's size. A 500 px wide image is unchanged.
+
+**Evidence** (`scripts/app_kolektor_alignment.py`): it uses crops of fold 2
+validation images, the exported model's own validation fold, and no test
+image. A crop counts as a false alarm when it comes from a normal image and
+any of its pixels is marked.
+
+![Width alignment](figures/app_kolektor_alignment.png)
+
+| Width scan, 300 px high, 48 normal crops per width | Widths 10 to 14 mod 16 | Width 4 mod 16 (training) | Other widths |
+|---|---|---|---|
+| Before: crops with a false detection | 29, 48, 48, 48, 37 | 0 | 0 to 14 |
+| Aligned | 0 or 1 | 0 | 0 to 2 |
+
+| Crop size (height x width) | Width mod 16 | Before: false alarms / Dice | Aligned: false alarms / Dice |
+|---|---|---|---|
+| 256 x 363 (the upload's size) | 11 | 144 of 144 / 0.366 | 1 of 144 / 0.811 |
+| 300 x 300 | 12 | 144 of 144 / 0.225 | 2 of 144 / 0.798 |
+| 1,235 x 333 | 13 | 144 of 144 / 0.080 | 6 of 144 / 0.786 |
+| 200 x 200 | 8 | 1 of 144 / 0.803 | 3 of 144 / 0.804 |
+| 512 x 256 | 0 | 4 of 144 / 0.785 | 6 of 144 / 0.790 |
+| 800 x 400 | 0 | 3 of 144 / 0.780 | 4 of 144 / 0.785 |
+| 1,235 x 256 | 0 | 4 of 144 / 0.779 | 5 of 144 / 0.782 |
+
+* Even full-height crops fail at a bad width (1,235 x 333). So the cause is
+  the position of the edge on the grid, not too little context around it.
+* On the four sizes that were already fine, alignment costs 6 false-alarm
+  crops in 576 (18 against 12) and raises Dice slightly in all four. This
+  small cost buys one rule that works at every width, where widths 10 to 14
+  mod 16 used to fail almost always.
+* On the 55 native validation images the output is identical with and without
+  alignment, so the Phase 4-2 numbers and the export checks of section 42
+  still hold.
+
+**On the upload itself:** the right-edge strip is gone. 345 pixels at the
+bottom right remain, highest probability 0.875. That photo is darker than any
+KolektorSDD training image (brightness 139 against 148 to 206; the app warns),
+so this is the model meeting an image unlike its data, not a placement
+artifact.
+
+**The same upload in the other tabs** also shows what a closed-set model
+does with a foreign image:
+* The DAGM detector says defective with probability above 0.9999, and
+  warns that the image was resized.
+* The NEU models split six ways: 6 of 20 say patches, so the
+  model-agreement warning fires.
+* Five NEU models gave a probability of exactly 1: the decision tree, the
+  k-nearest neighbours and three CNNs. Two more were within 0.00002 of 1, and
+  the comparison table printed them all as 1.0000. It now uses the same
+  percentage format as the single-model view, so only an exact 1 shows as
+  100.0%.
+

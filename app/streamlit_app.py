@@ -372,7 +372,7 @@ def neu_tab() -> None:
             rows.append({
                 "model": r.model_kind,
                 "prediction": r.label,
-                "confidence": r.confidence,
+                "confidence": None if r.confidence is None else percent(r.confidence),
                 "test macro F1": m.get("macro_f1"),
             })
         ag = agreement([r["prediction"] for r in rows])
@@ -388,10 +388,7 @@ def neu_tab() -> None:
             st.write(line)
         st.dataframe(
             pd.DataFrame(rows), hide_index=True,
-            column_config={
-                "confidence": st.column_config.NumberColumn(format="%.4f"),
-                "test macro F1": st.column_config.NumberColumn(format="%.4f"),
-            },
+            column_config={"test macro F1": st.column_config.NumberColumn(format="%.4f")},
         )
 
 

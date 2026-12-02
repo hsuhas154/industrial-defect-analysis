@@ -6,6 +6,16 @@ the image sits at the top left of a zero canvas (at least 1296 x 512, rounded up
 to a multiple of 16 for the four down-sampling stages); padding is set to the
 training mean and cut away from the output. Images are never resized: thin
 cracks a few pixels wide would be blurred.
+
+Width alignment. Four 2x poolings make the network see the image on a 16 px
+grid, and every training image was 500 px wide, so the image's right edge always
+fell 4 px into a grid cell (500 mod 16). An edge at another position is new to
+the model: of 48 normal fold 2 validation crops 300 px high, widths 299 to 301
+(11 to 13 mod 16) gave a false detection on all 48, width 292 (4 mod 16, like
+training) on none. Heights need nothing: training heights cover all 16
+positions. So up to 15 columns are reflected onto the right (``right_pad``) to
+put the edge where training put it; the output is cropped back, and a 500 px
+wide image is unchanged. ``scripts/app_kolektor_alignment.py`` holds the evidence.
 """
 
 from __future__ import annotations
@@ -22,6 +32,7 @@ from idefect.inference.detect import reference_warnings
 TRAIN_CANVAS = (1296, 512)          # (height, width) of the training canvas
 NATIVE_WIDTH = 500                  # KolektorSDD images are 500 px wide and 1,235 to 1,285 px high
 NATIVE_HEIGHTS = (1235, 1285)
+GRID = 16                           # four 2x down-sampling stages
 
 
 @dataclass
@@ -40,6 +51,11 @@ def canvas_for(shape: Tuple[int, int], multiple: int = 16) -> Tuple[int, int]:
     return max(TRAIN_CANVAS[0], up(h)), max(TRAIN_CANVAS[1], up(w))
 
 
+def right_pad(width: int) -> int:
+    """Columns to reflect onto the right so the image ends where 500 px training images did on the 16 px grid."""
+    return (NATIVE_WIDTH - width) % GRID
+
+
 class KolektorSegmenter:
     """Loads an exported app model (``experiments/app/kolektor_unet.pt``)."""
 
@@ -56,16 +72,21 @@ class KolektorSegmenter:
         self.net = net.to(self.device).eval()
 
     @torch.no_grad()
-    def probability(self, gray: np.ndarray) -> np.ndarray:
+    def probability(self, gray: np.ndarray, align: bool = True) -> np.ndarray:
+        """Per-pixel defect probability, the input's size. ``align=False`` skips the width alignment
+        (only for the evidence script, to show what it fixes)."""
         from idefect.data.kolektor_seg import to_input
 
         g = np.asarray(gray, dtype=np.uint8)
         h, w = g.shape
-        H, W = canvas_for((h, w))
+        if align and right_pad(w):
+            g = np.pad(g, ((0, 0), (0, right_pad(w))), mode="symmetric")
+        gh, gw = g.shape
+        H, W = canvas_for((gh, gw))
         x = torch.zeros((1, 1, H, W), dtype=torch.uint8)
         v = torch.zeros((1, 1, H, W), dtype=torch.uint8)
-        x[0, 0, :h, :w] = torch.from_numpy(g)
-        v[0, 0, :h, :w] = 1
+        x[0, 0, :gh, :gw] = torch.from_numpy(np.ascontiguousarray(g))
+        v[0, 0, :gh, :gw] = 1
         logits = self.net(to_input(x.to(self.device), v.to(self.device), self.norm))
         return torch.sigmoid(logits.float())[0, 0, :h, :w].cpu().numpy()
 
