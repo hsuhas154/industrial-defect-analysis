@@ -10,9 +10,11 @@ experiments/results/*
 experiments/figures/*
 experiments/logs/*
 experiments/cache/
+experiments/app/*
 !experiments/results/.gitkeep
 !experiments/figures/.gitkeep
 !experiments/logs/.gitkeep
+!experiments/app/.gitkeep
 *.pt
 *.pth
 *.joblib

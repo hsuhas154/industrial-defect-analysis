@@ -397,6 +397,30 @@ fact. A dry run executes the same code on validation, checks every model
 against its logged numbers, and can write its outputs to a scratch folder so
 that the report script is tested before the one real run.
 
+## Stage I: the app
+
+**Question:** can the trained models be used on a new image, honestly?
+
+**Which models** (`scripts/app_models.py`, `configs/app.yaml`): for KolektorSDD
+and DAGM, the app uses one model each, chosen by reasons fixed before the
+export, that use no test result. The DAGM detector is the Phase 4-3 pilot
+ResNet-18 at 512 px (Phase 4-4 favoured 512 px; this model was trained on the
+Phase 4-3 training split and never scored on test), with seed 0 by convention.
+The KolektorSDD U-Net is that of fold 2, the fold with the most training
+images. Each model must first reproduce its logged validation numbers; the
+app's float32 code path is then compared with the training code path. The
+DAGM threshold comes from the model's own validation predictions by the Phase
+4-3 rule; its one test check comes afterwards.
+
+**Honest answers** (`idefect.inference`): uploads are decoded exactly as the
+training code decodes files; each tab warns when an input is unlike the
+training data (size, brightness, contrast, colour); the KolektorSDD and DAGM
+tabs look the upload up in an exact-pixel index of the datasets and say
+whether it is a training, validation or test image of that model; the NEU tab
+crops non-square images to their centred square instead of stretching them,
+never shows a confidence below 1 as 100 percent, and warns when the NEU
+models disagree more than on 95 percent of validation images.
+
 ## Evaluation
 
 `idefect.evaluation` reports, on the held-out test split:

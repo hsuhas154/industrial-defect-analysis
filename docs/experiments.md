@@ -9,8 +9,9 @@ Sections 1 to 12 cover the classical branch and the first CNN (Phase 2);
 sections 13 to 20 the CNN architecture study and transfer learning (Phase 3);
 sections 21 to 28 U-Net segmentation on KolektorSDD (Phase 4-2); sections 29
 to 35 defect detection on DAGM 2007 (Phase 4-3); sections 36 to 41 what makes
-that detection generalize: starting weights and input size (Phase 4-4). The
-Phase 4 runs keep their records in `experiments/logs/`.
+that detection generalize: starting weights and input size (Phase 4-4);
+section 42 the models behind the app (Phase 4-5). The Phase 4 runs keep their
+records in `experiments/logs/`.
 
 ## 1. Setup
 
@@ -1500,3 +1501,82 @@ made without the test set, favours 512 px at four times the compute.
 * **The test check of input size is post hoc,** as section 40 says.
 * **DAGM is synthetic and its labels are coarse ellipses,** so defect sizes
   are upper bounds, and no real-surface test was part of this study.
+
+## 42. Phase 4-5: the models behind the app
+
+The app (`app/streamlit_app.py`) has one tab per question: NEU (which
+defect), KolektorSDD (where is the defect) and DAGM (is there a defect). The
+NEU tab uses every trained NEU model. For KolektorSDD and DAGM it uses one
+model each, chosen by reasons fixed before the export that use no test result
+(`configs/app.yaml`, `scripts/app_models.py`).
+
+**DAGM detector: the Phase 4-3 pilot ResNet-18 at 512 px, seed 0, final
+weights.**
+* Why 512 px: the Phase 4-4 cross-validation (section 39) favoured it without
+  the test set; on a CPU it costs 34 ms per image against 9 ms at 256 px
+  (2.5 against 2.0 ms on the GPU), so the four-fold training cost hardly
+  matters for one upload.
+* Why this model: it was trained on the Phase 4-3 training split and checked
+  on validation, and it had never been scored on test. Seed 0 is the
+  project's first seed; seed 1 made 2 fewer validation errors, a difference
+  too small to choose by.
+* It reproduced its logged validation numbers exactly. The app runs it in
+  float32 instead of the training's bfloat16: probabilities differ by at most
+  0.012, and no decision at 0.5 changes (0 of 1,610).
+
+**Threshold: 0.05,** by the Phase 4-3 rule on this model's own validation
+predictions. Its validation AP is 1.0; its 2 misses at 0.5 lie at low
+probabilities, so 0.05 reaches F1 1.000 against 0.9952 at 0.5, beyond the
+0.002 tie. Two images is thin evidence (on KolektorSDD, a threshold chosen on 6
+defective images did not transfer), so it was checked on far more data
+without the test set: the 8,050 out-of-fold predictions of the 512 px models
+in section 39.
+
+| Out of fold, 512 px | Missed at 0.5 | False alarms at 0.5 | Missed at 0.05 | False alarms at 0.05 |
+|---|---|---|---|---|
+| Seed 0 | 8 | 0 | 1 | 0 |
+| Seed 1 | 3 | 0 | 1 | 0 |
+
+No normal image of those 8,050 got a probability above 0.013: the 512 px
+models put normal textures near 0 and most defects far above, so a low
+threshold costs almost no false alarms on DAGM.
+
+**Test check (once, afterwards; nothing chosen from it):**
+
+| DAGM model | AP | ROC-AUC | BER | Wrong test images (of 8,050) | Missed (of 1,054) | False alarms |
+|---|---|---|---|---|---|---|
+| App detector, 512 px, threshold 0.05 | 0.9998 | 0.9999 | 0.0014 | **3** | 3 | 0 |
+| App detector at 0.5 | | | | 5 | | |
+| Phase 4-3 reported model, 256 px, 0.35 (mean of 5 seeds) | 0.9961 | 0.9987 | 0.0100 | 21.8 | | |
+
+The threshold transferred (2 fewer misses, no false alarm). The Phase 4-3
+result stays as reported; the app model is a later, separate choice.
+
+**KolektorSDD segmenter: the Phase 4-2 U-Net of fold 2, seed 0,
+best-validation weights (the Phase 4-2 primary), threshold 0.5.**
+* Why fold 2: each fold's model saw a different part of the data, and fold 2
+  trained on the most images (216, against 192 and 208). Choosing the fold
+  with the best test Dice would have been choosing on test.
+* Threshold 0.5 is fold 2's own validation threshold by the Phase 4-2 rule.
+* It reproduced its logged validation counts exactly; in float32 its
+  validation Dice is 0.7921 against 0.7923, with the same 2 false-alarm
+  images.
+* Its test result is the one Phase 4-2 measured: Dice 0.760, and 5 of 98
+  normal test images with a false detection.
+
+**What the app says besides the answer:**
+* **Seen check:** uploads are decoded exactly as the training code decodes
+  files, and an index of 16,483 KolektorSDD and DAGM images (SHA-256 of shape
+  and pixels) tells whether the upload is a training, validation or test
+  image of that model, and shows its annotation when it is one.
+* **Input warnings:** an image size other than the dataset's (DAGM is resized
+  by area; the U-Net never resizes), and brightness or contrast outside the
+  model's training images.
+* **NEU fixes from the Phase 3 review:**
+  * Non-square uploads are cropped to their centred square by default instead
+    of stretched; a switch restores the resize, with a warning.
+  * A confidence below 1 is never shown as 100 percent.
+  * The model comparison says how many models agree. Over the 271 NEU
+    validation images, all 20 models agree on 76.8 percent, and on 95 percent
+    of images at least 80 percent of them agree. Below that, the app warns
+    that the image is probably unlike the NEU training data.

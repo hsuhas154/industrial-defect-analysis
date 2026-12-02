@@ -99,10 +99,37 @@ def test_streamlit_app_runs_with_upload(trained, dummy_dataset, monkeypatch):
     at.run()
     assert not at.exception
     image = next(Path(dummy_dataset).rglob("*.png"))
-    at.file_uploader[0].upload(image.name, image.read_bytes(), "image/png")
-    at.sidebar.checkbox[0].check()
+    at.file_uploader(key="neu_upload").upload(image.name, image.read_bytes(), "image/png")
+    at.checkbox(key="neu_compare").check()
     at.run()
     assert not at.exception
     labels = {m.label: m.value for m in at.metric}
     assert "Predicted class" in labels
     assert len(at.dataframe) == 1  # side-by-side comparison of all models
+
+
+def test_streamlit_neu_tab_crops_non_square_and_reports_agreement(trained, dummy_dataset, monkeypatch, tmp_path):
+    pytest.importorskip("streamlit")
+    import cv2
+    import numpy as np
+    from streamlit.testing.v1 import AppTest
+
+    cfg, _ = trained
+    monkeypatch.setenv("IDEFECT_RESULTS_DIR", cfg.output.results_dir)
+    monkeypatch.setenv("IDEFECT_APP_DIR", str(tmp_path / "no_app_models"))
+    image = cv2.imread(str(next(Path(dummy_dataset).rglob("*.png"))), cv2.IMREAD_GRAYSCALE)
+    tall = np.vstack([image, image[: image.shape[0] // 2]])          # not square
+    path = tmp_path / "tall.png"
+    cv2.imwrite(str(path), tall)
+    at = AppTest.from_file(str(REPO_ROOT / "app" / "streamlit_app.py"), default_timeout=120)
+    at.run()
+    at.file_uploader(key="neu_upload").upload(path.name, path.read_bytes(), "image/png")
+    at.checkbox(key="neu_compare").check()
+    at.run()
+    assert not at.exception
+    assert any("centred" in w.value for w in at.warning)               # cropped by default, and said so
+    said = [m.value for m in at.markdown] + [w.value for w in at.warning]
+    assert any("models say" in s for s in said)                         # the agreement summary
+    at.checkbox(key="neu_crop").uncheck()
+    at.run()
+    assert not at.exception and any("stretches" in w.value for w in at.warning)

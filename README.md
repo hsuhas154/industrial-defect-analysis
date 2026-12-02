@@ -224,7 +224,8 @@ the test images are genuinely new.
 | Error analysis, comparison table, classical-branch figures | `src/idefect/evaluation/` |
 | Experiment log (one CSV row per run, with config hash and environment) | `src/idefect/experiment_log.py` |
 | Unified inference with input checks (colour, brightness or contrast outside the training range, low confidence, uncalibrated tree and k-NN probabilities) | `src/idefect/inference/` |
-| Streamlit demo: model comparison and an "is this a copy of a NEU image?" check (whole-image copies at any size, crops at their original scale) | `app/streamlit_app.py` |
+| Streamlit app, three tabs. NEU: which defect (model comparison with a disagreement warning, Grad-CAM, centre-crop of non-square uploads, an "is this a copy of a NEU image?" check). KolektorSDD: where is the defect (U-Net mask and probability map). DAGM: is there a defect (ResNet-18 at 512 px with Grad-CAM). Every tab says when an upload is an image the model trained on | `app/streamlit_app.py`, `src/idefect/inference/` |
+| App models for KolektorSDD and DAGM, exported with their thresholds, provenance and reference statistics, chosen by rules that use no test result | `scripts/app_models.py`, `configs/app.yaml` |
 | U-Net for defect segmentation at native resolution (padding masked out), per-image Dice + BCE loss | `src/idefect/models/unet.py`, `src/idefect/data/kolektor_seg.py`, `src/idefect/training/train_unet.py` |
 | Resumable U-Net protocol: loss-weight study, five seeds per fold, reproducibility probe per session, pre-registered rules | `src/idefect/training/unet_protocol.py`, `scripts/unet_main.py` |
 | Segmentation evaluation: per-fold validation threshold, one-time test evaluation, overlays and failure galleries | `src/idefect/evaluation/segmentation.py`, `scripts/unet_threshold.py`, `scripts/unet_test_eval.py`, `scripts/unet_figures.py` |
@@ -247,6 +248,7 @@ industrial-defect-analysis/
 │   ├── unet.yaml               # KolektorSDD U-Net settings (checked against the code by a test)
 │   ├── dagm.yaml               # DAGM detection settings and rules (checked against the code by a test)
 │   ├── generalization.yaml     # DAGM starting-weights and input-size rules (checked against the code by a test)
+│   ├── app.yaml                # which trained models the app uses, and why (checked against the code by a test)
 │   ├── duplicate_review.yaml   # human decisions on borderline near-duplicates (NEU)
 │   └── phase4_review.yaml      # human decisions on borderline pairs (KolektorSDD, DAGM)
 ├── data/
@@ -268,7 +270,7 @@ industrial-defect-analysis/
 │   ├── visualization/          # plots, EDA, duplicate galleries, classical figures
 │   └── inference/              # unified Predictor and input checks
 ├── app/
-│   └── streamlit_app.py        # interactive demo
+│   └── streamlit_app.py        # interactive app: NEU, KolektorSDD and DAGM tabs
 ├── scripts/                    # command-line entry points (run_all.sh runs everything)
 ├── notebooks/                  # exploratory analysis
 ├── tests/                      # pytest suite (synthetic data, no download needed)
@@ -369,14 +371,20 @@ Predict a single image:
 python scripts/predict.py data/raw/NEU-CLS/Sc_1.bmp --model experiments/results/custom_cnn.pt
 ```
 
-Launch the demo:
+Launch the app:
 
 ```bash
+python scripts/app_models.py               # once: exports the KolektorSDD and DAGM models (validation only)
+python scripts/app_models.py --test-check  # once: the DAGM detector on test, as a check
 streamlit run app/streamlit_app.py
 ```
 
-Its "copy of a NEU image" check reads the near-duplicate index built by
-`scripts/dataset_report.py`, so run that once first.
+The NEU tab uses the trained models in `experiments/results/`; its "copy of
+a NEU image" check reads the near-duplicate index built by
+`scripts/dataset_report.py`, so run that once first. The KolektorSDD and DAGM
+tabs use the models that `scripts/app_models.py` exports to `experiments/app/`
+(the Phase 4-2 U-Net of fold 2 and the Phase 4-3 ResNet-18 at 512 px). Each
+tab works without the others' files.
 
 KolektorSDD U-Net (Phase 4-2; about 8.5 h of training on a laptop GPU, can be
 split into sessions):
@@ -508,7 +516,13 @@ cross-validation folds (every Train-side image once, stratified,
 deterministic, and an edited fold file refused), that a held-out fold is
 never trained on, the McNemar and Welch statistics, that runs over folds
 resume across sessions, and that `configs/generalization.yaml` matches the
-code.
+code. For the app it checks the centre crop, that a confidence below 1 is
+never shown as 100 percent, the model-agreement summary, the exact-pixel seen
+index (a one-pixel change is a different image; one image cannot have two
+roles), the DAGM detector (resize warning, Grad-CAM, brightness warning) and
+the KolektorSDD segmenter (output the input's size, native-size warning),
+every tab end to end with uploads, and that `configs/app.yaml` matches the
+export script.
 
 ## Roadmap
 

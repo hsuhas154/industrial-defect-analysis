@@ -14,7 +14,13 @@ meaningless" instead of showing a confident label:
   validation predictions;
 * for decision trees and k-NN: probabilities are leaf class fractions or
   neighbour votes, not calibrated confidences (with k = 1 they are always
-  0 or 1).
+  0 or 1);
+* non-square uploads: NEU images are square, and resizing a non-square image
+  to a square stretches its texture more in one direction than the other, so
+  the app crops the centred square by default (``centre_square``);
+* disagreement between models: when the trained models disagree on an image
+  more than they do on almost every validation image, the image is probably
+  unlike the training data (``agreement``).
 
 The reference statistics are computed on training images and validation
 predictions only and are stored inside the model artifact.
@@ -64,6 +70,32 @@ def confidence_floor(proba: np.ndarray, y_true: np.ndarray, q: float = 0.05) -> 
     return float(np.quantile(proba[ok, :].max(1), q))
 
 
+def percent(x: float) -> str:
+    """A probability as a percentage that never rounds a value below 1 up to 100 percent."""
+    for d in (1, 2, 3):
+        s = f"{x * 100:.{d}f}"
+        if x >= 1 or float(s) < 100:
+            return s + "%"
+    return "above 99.999%"
+
+
+def centre_square(image: np.ndarray) -> np.ndarray:
+    """The largest centred square of an image (unchanged if it is square)."""
+    h, w = image.shape[:2]
+    k = min(h, w)
+    top, left = (h - k) // 2, (w - k) // 2
+    return image[top:top + k, left:left + k]
+
+
+def agreement(labels: Sequence[str]) -> Dict[str, object]:
+    """Majority label, its share of the models, and the number of distinct labels."""
+    if not labels:
+        return {"majority": None, "share": None, "distinct": 0}
+    values, counts = np.unique(np.asarray(labels), return_counts=True)
+    i = int(counts.argmax())
+    return {"majority": str(values[i]), "share": float(counts[i] / len(labels)), "distinct": int(len(values))}
+
+
 COLOUR_THRESHOLD = 8.0  # mean chroma above which an input counts as a colour image
 
 
@@ -105,7 +137,7 @@ def check_input(image: np.ndarray, reference: Optional[Dict], confidence: Option
     floor = (reference or {}).get("confidence_floor")
     if confidence is not None and floor is not None and confidence < floor:
         warnings.append(f"Low confidence: below what the model shows on 95% of its correct "
-                        f"validation predictions ({floor * 100:.0f}%). Treat the label with caution.")
+                        f"validation predictions ({percent(floor)}). Treat the label with caution.")
     if "decision_tree" in model_kind:
         warnings.append("Decision tree probabilities are the class mix of a single leaf "
                         "(mostly 0% or 100%), not calibrated confidences.")

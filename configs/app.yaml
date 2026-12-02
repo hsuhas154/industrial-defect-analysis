@@ -1,0 +1,26 @@
+# The Streamlit app (Phase 4-5): which trained models it uses for KolektorSDD and DAGM, and why.
+# scripts/app_models.py holds the same choices; tests/test_app_config.py fails if this file and the script differ.
+# Chosen before any of these exports ran, by reasons that use no test result (docs/experiments.md, section 42).
+
+dagm_detector:
+  run: pilot_resnet18_imagenet_full_512px_seed0   # Phase 4-3 pilot: the 4-3 training split, 512 px, never on test
+  weights: final
+  size: 512                 # the Phase 4-4 cross-validation favoured 512 px
+  seed: 0                   # the project's first seed, fixed before looking (seeds 0 and 1 differ by 2 validation images)
+  threshold: Phase 4-3 rule on this model's own validation predictions
+  test: checked once afterwards (scripts/app_models.py --test-check); nothing chosen from it
+
+kolektor_segmenter:
+  fold: 2                   # the fold with the most training images (216, against 192 and 208)
+  seed: 0
+  weights: best validation  # the Phase 4-2 primary model
+  threshold: fold 2's own validation threshold (Phase 4-2 rule)
+
+neu:
+  non_square: centre-crop by default; a switch resizes the whole image instead (with a warning)
+  disagreement_quantile: 0.05   # warn below the 5th percentile of the majority share on NEU validation images
+
+seen_check: exact pixel match (SHA-256 of shape and pixels) against the local KolektorSDD and DAGM images
+
+outputs:
+  folder: experiments/app

@@ -168,8 +168,8 @@ def test_app_shows_gradcam_for_a_cnn(tiny, monkeypatch, dummy_dataset):
     at = AppTest.from_file(str(root / "app" / "streamlit_app.py"), default_timeout=120)
     at.run()
     image = next(Path(dummy_dataset).rglob("*.png"))
-    at.file_uploader[0].upload(image.name, image.read_bytes(), "image/png")
-    at.sidebar.checkbox[1].check()                      # "Show where a CNN looked (Grad-CAM)"
+    at.file_uploader(key="neu_upload").upload(image.name, image.read_bytes(), "image/png")
+    at.checkbox(key="neu_gradcam").check()              # "Show where a CNN looked (Grad-CAM)"
     at.run()
     assert not at.exception
     assert "Where the model looked (Grad-CAM)" in [s.value for s in at.subheader]
