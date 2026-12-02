@@ -19,8 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REF = {"mean": {"min": 20.0, "max": 230.0}, "std": {"min": 5.0, "max": 90.0}}
 
 
-def test_percent_never_rounds_up_to_100():
-    assert percent(0.5) == "50.0%" and percent(1.0) == "100.0%"
+def test_percent_never_shows_100():
+    assert percent(0.5) == "50.0%" and percent(1.0) == "above 99.999%" and percent(0.0) == "0.0%"
     for x in (0.9996, 0.99999, 0.9999999, 0.99951):
         s = percent(x)
         assert "100" not in s.split(".")[0] or s.startswith("above")

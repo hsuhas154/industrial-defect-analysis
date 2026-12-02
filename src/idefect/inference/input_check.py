@@ -71,10 +71,16 @@ def confidence_floor(proba: np.ndarray, y_true: np.ndarray, q: float = 0.05) -> 
 
 
 def percent(x: float) -> str:
-    """A probability as a percentage that never rounds a value below 1 up to 100 percent."""
+    """A probability as a percentage that never shows 100 percent.
+
+    A softmax or sigmoid output is never exactly 1, but float32 rounds it to 1 once the logit gap passes
+    about 17 (a DAGM upload had a gap of 36: 1 minus 2e-16). So anything from 0.99999 up, an exact 1
+    included, reads "above 99.999%", which is true for a rounded network output and for a tree or
+    neighbour vote of exactly 1 alike.
+    """
     for d in (1, 2, 3):
         s = f"{x * 100:.{d}f}"
-        if x >= 1 or float(s) < 100:
+        if float(s) < 100:
             return s + "%"
     return "above 99.999%"
 

@@ -517,8 +517,8 @@ cross-validation folds (every Train-side image once, stratified,
 deterministic, and an edited fold file refused), that a held-out fold is
 never trained on, the McNemar and Welch statistics, that runs over folds
 resume across sessions, and that `configs/generalization.yaml` matches the
-code. For the app it checks the centre crop, that a confidence below 1 is
-never shown as 100 percent, the model-agreement summary, the exact-pixel seen
+code. For the app it checks the centre crop, that a confidence is never
+shown as 100 percent, the model-agreement summary, the exact-pixel seen
 index (a one-pixel change is a different image; one image cannot have two
 roles), the DAGM detector (resize warning, Grad-CAM, brightness warning) and
 the KolektorSDD segmenter (output the input's size, native-size warning,

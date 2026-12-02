@@ -1576,7 +1576,8 @@ best-validation weights (the Phase 4-2 primary), threshold 0.5.**
 * **NEU fixes from the Phase 3 review:**
   * Non-square uploads are cropped to their centred square by default instead
     of stretched; a switch restores the resize, with a warning.
-  * A confidence below 1 is never shown as 100 percent.
+  * A confidence is never shown as 100 percent (section 43: float32 rounds a
+    very confident network output to exactly 1).
   * The model comparison says how many models agree. Over the 271 NEU
     validation images, all 20 models agree on 76.8 percent, and on 95 percent
     of images at least 80 percent of them agree. Below that, the app warns
@@ -1649,6 +1650,11 @@ does with a foreign image:
 * Five NEU models gave a probability of exactly 1: the decision tree, the
   k-nearest neighbours and three CNNs. Two more were within 0.00002 of 1, and
   the comparison table printed them all as 1.0000. It now uses the same
-  percentage format as the single-model view, so only an exact 1 shows as
-  100.0%.
+  percentage format as the single-model view.
+* A second upload (a 256 x 256 steel photo with a large flaw) got "100.0%"
+  from the DAGM detector. Its two logits were -17.4 and 18.6: the exact
+  probability is 1 minus 2e-16, which float32 stores as 1. A softmax or
+  sigmoid output never reaches 1, so the app now shows anything from 0.99999
+  up as "above 99.999%". That is also true for the tree and neighbour votes of
+  exactly 1.
 

@@ -418,7 +418,8 @@ training data (size, brightness, contrast, colour); the KolektorSDD and DAGM
 tabs look the upload up in an exact-pixel index of the datasets and say
 whether it is a training, validation or test image of that model; the NEU tab
 crops non-square images to their centred square instead of stretching them,
-never shows a confidence below 1 as 100 percent, and warns when the NEU
+never shows a confidence as 100 percent (float32 rounds a very confident
+network output to exactly 1), and warns when the NEU
 models disagree more than on 95 percent of validation images. The KolektorSDD
 U-Net never resizes an upload, but it reflects up to 15 columns onto its right
 side, so the image edge falls where 500 px training images ended on the
