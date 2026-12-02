@@ -60,11 +60,40 @@ class DagmTrainConfig:
     seed: int = 0
     stop_after_steps: int = 0           # > 0: stop early (timing and probes; the schedule keeps the full budget)
     stall_s: float = 300.0
+    init: str = "imagenet"              # starting weights of a transfer backbone: imagenet | random | neu
+    init_path: str = ""                 # init "neu": the Phase 3 NEU checkpoint whose backbone is loaded
+
+
+INITS = ("imagenet", "random", "neu")
+
+
+def load_neu_backbone(model, path: str) -> None:
+    """Load every weight of a NEU-trained transfer checkpoint except its classification head.
+
+    The checkpoint is this project's own Phase 3 file (it stores a config object, so it is unpickled in
+    full); the 6-class NEU head is dropped and the new 2-class head keeps its fresh initialization.
+    """
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    if ck.get("arch") != getattr(model, "backbone_name", None):
+        raise ValueError(f"{path} holds {ck.get('arch')}, the model is {getattr(model, 'backbone_name', None)}")
+    head = ("head.", "net.fc.")
+    sd = {k: v for k, v in ck["state_dict"].items() if not k.startswith(head)}
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+    if unexpected or not missing or any(not k.startswith(head) for k in missing):
+        raise ValueError(f"NEU weights do not fit: missing {missing}, unexpected {unexpected}")
 
 
 def build_model(cfg: DagmTrainConfig, pretrained: bool = True):
-    return build_cnn(cfg.arch, num_classes=2, in_channels=1, base_channels=cfg.base_channels, dropout=cfg.dropout,
-                     finetune=cfg.finetune, pretrained=pretrained and is_transfer(cfg.arch))
+    """The network with its starting weights (``pretrained`` False: random weights, to load a checkpoint into)."""
+    if cfg.init not in INITS:
+        raise ValueError(f"init must be one of {INITS}")
+    if cfg.init != "imagenet" and not is_transfer(cfg.arch):
+        raise ValueError("init random or neu applies to transfer backbones only")
+    model = build_cnn(cfg.arch, num_classes=2, in_channels=1, base_channels=cfg.base_channels, dropout=cfg.dropout,
+                      finetune=cfg.finetune, pretrained=pretrained and is_transfer(cfg.arch) and cfg.init == "imagenet")
+    if pretrained and cfg.init == "neu":
+        load_neu_backbone(model, cfg.init_path)
+    return model
 
 
 def _inputs(x_u8: torch.Tensor) -> torch.Tensor:

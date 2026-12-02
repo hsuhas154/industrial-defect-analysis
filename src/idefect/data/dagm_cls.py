@@ -88,6 +88,13 @@ def load_set(samples: Sequence[DAGMSample], size: int = NATIVE, threads: int = 1
                    np.array([int(s.defective) for s in samples]), images)
 
 
+def subset(data: DagmSet, keep: np.ndarray) -> DagmSet:
+    """The images where ``keep`` is true, in their original order (a copy)."""
+    idx = np.flatnonzero(keep)
+    return DagmSet([data.ids[i] for i in idx], data.cls[idx], data.y[idx],
+                   data.images.index_select(0, torch.from_numpy(idx)))
+
+
 def augment(x: torch.Tensor, rng: np.random.Generator) -> torch.Tensor:
     """Per-image horizontal flip, vertical flip and 90-degree rotation, each with probability 0.5 (square images)."""
     n = x.shape[0]

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import numpy as np
 import torch
 
 from idefect.training import dagm_protocol as P
@@ -64,9 +65,38 @@ class SizedData:
             self.size = size
         return self.train, self.val
 
+    def get_for(self, run):
+        return self.get(run.size)
 
-def run_session(store: P.Store, plan: Callable[[], List[P.Run]], config_for: Callable[[P.Run], DagmTrainConfig],
-                data: SizedData, log: Logger, max_runs: int = 0, probe_epochs: int = 3,
+
+class FoldData:
+    """Cross-validation folds: run.fold is held out (it is the run's validation set), the rest is training.
+
+    Every image of the pool is decoded once per size and kept; a fold's two sets are cut from it per run.
+    """
+
+    def __init__(self, samples, fold: np.ndarray, loader: Callable):
+        self.samples, self.fold, self.loader = list(samples), np.asarray(fold), loader
+        self.full: Dict[int, object] = {}
+        self.key, self.pair = None, None
+
+    def get_for(self, run):
+        from idefect.data.dagm_cls import subset
+
+        key = (run.size, run.fold)
+        if key != self.key:
+            self.pair = None
+            gc.collect()
+            if run.size not in self.full:
+                self.full[run.size] = self.loader(self.samples, run.size)
+            full = self.full[run.size]
+            self.pair = (subset(full, self.fold != run.fold), subset(full, self.fold == run.fold))
+            self.key = key
+        return self.pair
+
+
+def run_session(store: P.Store, plan: Callable[[], List], config_for: Callable[[object], DagmTrainConfig],
+                data, log: Logger, max_runs: int = 0, probe_epochs: int = 3,
                 cross_check: Optional[Callable[[P.Run, Dict], List[str]]] = None,
                 after_run: Optional[Callable[[P.Run], None]] = None, device: Optional[torch.device] = None,
                 pretrained: bool = True) -> int:
@@ -82,10 +112,10 @@ def run_session(store: P.Store, plan: Callable[[], List[P.Run]], config_for: Cal
             rec = store.load(ref)
             cfg = config_for(ref)
             n = min(probe_epochs, len(rec["curve"]))
-            steps = n * (len(data.get(ref.size)[0]) // cfg.batch)
+            steps = n * (len(data.get_for(ref)[0]) // cfg.batch)
             cfg.stop_after_steps = steps
             log(f"probe: retraining {ref.name} for {n} epochs; it must equal the saved record exactly")
-            r = train_dagm(cfg, *data.get(ref.size), dev, log=log, pretrained=pretrained)
+            r = train_dagm(cfg, *data.get_for(ref), dev, log=log, pretrained=pretrained)
             bad = P.same_curve(r["curve"], rec["curve"], n)
             del r
             if bad:
@@ -114,7 +144,7 @@ def run_session(store: P.Store, plan: Callable[[], List[P.Run]], config_for: Cal
                       f"train {pt['train_loss']:.4f} | val AP {pt['ap']:.4f} AUROC {pt['auroc']:.4f} BER {pt['ber']:.4f} "
                       f"errors {pt['errors']} (missed {pt['fn']}, false {pt['fp']}) | ETA {fmt(eta)}", flush=True)
 
-            r = train_dagm(cfg, *data.get(run.size), dev, log=log, on_val=on_val, pretrained=pretrained)
+            r = train_dagm(cfg, *data.get_for(run), dev, log=log, on_val=on_val, pretrained=pretrained)
             store.save(run, r)
             trained += 1
             s = P.final_stats(store.load(run))

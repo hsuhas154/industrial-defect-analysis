@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -176,7 +176,7 @@ class Store:
         import torch
 
         rec = {k: v for k, v in result.items() if k not in ("best_state", "final_state")}
-        rec.update(name=run.name, stage=run.stage, arch=run.arch, finetune=run.finetune, size=run.size, seed=run.seed)
+        rec.update(name=run.name, **asdict(run))
         ck = {"final_state": {k: v.cpu() for k, v in result["final_state"].items()},
               "best_state": {k: v.cpu() for k, v in result["best_state"].items()},
               "config": result["config"], "best_epoch": result["best"]["epoch"], "run": run.name}

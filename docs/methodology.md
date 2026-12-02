@@ -359,6 +359,44 @@ sensitivity, specificity, F1 and the errors per DAGM class, for the final
 weights (primary) and the best-validation checkpoint (secondary, declared
 beforehand).
 
+## Stage H: what makes DAGM detection generalize
+
+**Questions:** with the network fixed (ResNet-18, the Stage G recipe), how much
+do the starting weights matter (random, ImageNet, or ImageNet then NEU), and
+does 512 px find the small defects that 256 px misses?
+
+**Starting weights** (`idefect.training.generalization_protocol`,
+`scripts/generalization_runs.py`): the NEU weights come from the Phase 3
+checkpoint, pinned by its SHA-256 hash; its 6-class head is replaced by a new
+2-class head, and all other layers are loaded (`load_neu_backbone` in
+`idefect.training.train_dagm`). Random weights get a budget pilot first (30,
+60 or 120 epochs, validation only, the Stage G failure and margin rules). When
+pilot 1 failed, a dated amendment added a second pilot with the ImageNet
+learning rates, so that only the starting weights differ; both are reported.
+Linear probes (`idefect.training.linear_probe`, `scripts/generalization_probes.py`)
+fit a logistic regression on frozen pooled features, with C chosen by
+cross-validation on the training split, to show what each starting point
+offers before any training on DAGM.
+
+**Input size by cross-validation**: the test set had been seen, so the 512 px
+hypothesis from the Phase 4-3 test errors is tested on the official Train
+side only: five folds stratified by class and defect flag, written once to
+`data/splits/dagm_train_cv5.json` and verified on every later use. Each
+image is predicted by a model that never saw it (`FoldData` in
+`idefect.training.dagm_session`). The hypothesis and its test (exact McNemar
+per seed, both seeds p < 0.05) were stated before the runs. The analysis
+script (`scripts/generalization_cv_report.py`) first re-scores every held-out
+fold and requires the logged numbers back exactly.
+
+**Test** (`scripts/generalization_test_eval.py`): thresholds from validation
+are written before any test image is read; the reused Phase 4-3 runs must
+reproduce their saved test probabilities bit for bit; starting weights are
+compared with Welch's t-test (nothing is chosen from it); the
+cross-validation models are scored on test only as a check made after the
+fact. A dry run executes the same code on validation, checks every model
+against its logged numbers, and can write its outputs to a scratch folder so
+that the report script is tested before the one real run.
+
 ## Evaluation
 
 `idefect.evaluation` reports, on the held-out test split:

@@ -154,6 +154,31 @@ side (8,050 images, 1,054 defective) evaluated once:
 
 ![Most confident DAGM test errors](docs/figures/dagm_errors_resnet18_imagenet_full.png)
 
+## What makes DAGM detection generalize? (starting weights and input size)
+
+Two follow-up studies on the same network (ResNet-18), each decided without
+the test set and checked on it once:
+
+| Question | Evidence (decided without the test set) | Test (8,050 images) |
+|---|---|---|
+| Random weights instead of ImageNet? | failed two pilots: validation AP about 0.55 against 0.998, although they fit the training set | not run (failed by the rule) |
+| ImageNet, then NEU steel, instead of ImageNet? | same validation result (4.0 wrong images per seed each) | 20.4 against 22.8 wrong images, Welch p = 0.18: no significant difference |
+| 512 px instead of 256 px? | 5-fold cross-validation of the Train side: classes 5 and 8 missed 11 to 3 and 11 to 1, McNemar p = 0.039 and 0.0063 | 3.8 against 20.6 wrong images per model (checked after the fact) |
+
+* **Pretraining is what makes 6,440 images enough.** With the same recipe,
+  random weights memorize the training images but rank validation defects at
+  AP about 0.55.
+* **NEU weights are a different start, not a better one.** As frozen
+  features, they are worse than ImageNet's for DAGM (linear-probe AP 0.45
+  against 0.55 on test); full fine-tuning erases the difference within a few
+  epochs.
+* **Resolution was the limit.** At 256 px, the smallest class 8 defects (0.06
+  to 0.10 percent of the image) are lost; at 512 px, every cross-validation
+  seed finds them. The Phase 4-3 model keeps its declared 256 px and its
+  reported result.
+
+![The same Train-side images at 256 and 512 px, out of fold](docs/figures/gen_cv_paired.png)
+
 ## The central idea
 
 Two branches answer one question: *do carefully engineered classical features
@@ -205,7 +230,8 @@ the test images are genuinely new.
 | Segmentation evaluation: per-fold validation threshold, one-time test evaluation, overlays and failure galleries | `src/idefect/evaluation/segmentation.py`, `scripts/unet_threshold.py`, `scripts/unet_test_eval.py`, `scripts/unet_figures.py` |
 | DAGM detection: one binary CNN for ten textures, image sets resized by area, pilot rules for size and failure, resumable deterministic runs | `src/idefect/data/dagm_cls.py`, `src/idefect/training/train_dagm.py`, `src/idefect/training/dagm_protocol.py`, `scripts/dagm_runs.py` |
 | Detection metrics (AP, ROC-AUC, balanced error rate, per-class errors), classical DAGM baseline, one-time test evaluation and figures | `src/idefect/evaluation/detection.py`, `scripts/dagm_classical.py`, `scripts/dagm_test_eval.py`, `scripts/dagm_report.py` |
-| Notebooks: dataset exploration, classical features, classical ML, CNN architectures, transfer learning, U-Net segmentation, DAGM detection | `notebooks/` |
+| DAGM generalization: starting weights (random, ImageNet, NEU checkpoint pinned by hash), linear probes on frozen features, 5-fold cross-validation of the Train side with a pre-stated McNemar test, one-time test check | `src/idefect/training/generalization_protocol.py`, `src/idefect/training/linear_probe.py`, `scripts/generalization_runs.py`, `scripts/generalization_probes.py`, `scripts/generalization_cv_report.py`, `scripts/generalization_test_eval.py`, `scripts/generalization_report.py` |
+| Notebooks: dataset exploration, classical features, classical ML, CNN architectures, transfer learning, U-Net segmentation, DAGM detection, DAGM generalization | `notebooks/` |
 | Unit and end-to-end tests | `tests/` |
 
 ## Repository structure
@@ -220,6 +246,7 @@ industrial-defect-analysis/
 │   ├── neu_baseline.yaml       # single source of truth for every run
 │   ├── unet.yaml               # KolektorSDD U-Net settings (checked against the code by a test)
 │   ├── dagm.yaml               # DAGM detection settings and rules (checked against the code by a test)
+│   ├── generalization.yaml     # DAGM starting-weights and input-size rules (checked against the code by a test)
 │   ├── duplicate_review.yaml   # human decisions on borderline near-duplicates (NEU)
 │   └── phase4_review.yaml      # human decisions on borderline pairs (KolektorSDD, DAGM)
 ├── data/
@@ -227,7 +254,7 @@ industrial-defect-analysis/
 │   ├── neu_cls_manifest.sha256 # SHA-256 of every NEU image (integrity check)
 │   ├── phase4_archives.sha256  # SHA-256 of the KolektorSDD and DAGM downloads
 │   ├── kolektorsdd_manifest.sha256, dagm_manifest.sha256
-│   └── splits/                 # leakage-safe KolektorSDD folds and DAGM split
+│   └── splits/                 # leakage-safe KolektorSDD folds, DAGM split, DAGM Train-side CV folds
 ├── src/idefect/
 │   ├── config.py               # typed YAML config with validation
 │   ├── seed.py                 # reproducibility
@@ -375,6 +402,20 @@ python scripts/dagm_test_eval.py            # thresholds from validation, then t
 python scripts/dagm_report.py               # test figures
 ```
 
+DAGM generalization (Phase 4-4; about 4 h of training):
+
+```bash
+python scripts/generalization_runs.py scratch-pilot     # random weights, budget pilot (validation only)
+python scripts/generalization_runs.py scratch-pilot-2   # the amendment: random weights, ImageNet recipe
+python scripts/generalization_runs.py init              # NEU weights, five seeds (and random, if a pilot passed)
+python scripts/generalization_probes.py                 # linear probes on frozen features
+python scripts/generalization_runs.py cv                # 20 cross-validation runs (--runs N, --status, --figures)
+python scripts/generalization_cv_report.py              # out-of-fold predictions and the McNemar test
+python scripts/generalization_test_eval.py --dry-run    # the whole evaluation on validation; nothing written
+python scripts/generalization_test_eval.py              # thresholds from validation, then the one-time test evaluation
+python scripts/generalization_report.py                 # test figures
+```
+
 ## Configuration
 
 Everything is driven by [`configs/neu_baseline.yaml`](configs/neu_baseline.yaml):
@@ -384,7 +425,10 @@ feature sets and classifiers searched (with CV folds, parallelism and the
 XGBoost device), and CNN training settings (epochs, batch size, learning rate
 and schedule, checkpoint metric, early stopping, seeds, device). The config is validated on load, and a hash of
 it is stored with every result. The KolektorSDD U-Net settings are recorded in
-[`configs/unet.yaml`](configs/unet.yaml); a test fails if it and the code differ.
+[`configs/unet.yaml`](configs/unet.yaml), the DAGM detection settings in
+[`configs/dagm.yaml`](configs/dagm.yaml) and the generalization rules in
+[`configs/generalization.yaml`](configs/generalization.yaml); a test fails if
+any of them and the code differ.
 
 ## Reproducibility and leakage control
 
@@ -401,6 +445,10 @@ it is stored with every result. The KolektorSDD U-Net settings are recorded in
   no shared content; nine borderline pairs were checked by eye and recorded in
   `configs/phase4_review.yaml`. Validation images come from the official
   Train side only.
+* A question raised by test errors is never answered on the test set: the
+  DAGM input-size hypothesis came from Phase 4-3 test errors, so it was tested
+  by cross-validation of the Train side, with its hypothesis and statistical
+  test stated before the runs; the test set only checked it afterwards.
 * Everything learned from data (scalers, classifiers, CNN weights) is fitted
   on training images only; hyperparameters, feature sets and training length
   are chosen by cross-validation or on the validation split, never on test.
@@ -454,6 +502,12 @@ flips and rotates, the detection metrics against scikit-learn, that the
 trainer is reproducible and an early stop keeps the full schedule, the batch,
 size and failure rules (a failed model gets no main runs), that runs split
 over sessions equal one session, and that `configs/dagm.yaml` matches the
+code. For the generalization study it checks the budget rule and the
+amendment's pilot, that NEU weights load into every layer but the head, the
+cross-validation folds (every Train-side image once, stratified,
+deterministic, and an edited fold file refused), that a held-out fold is
+never trained on, the McNemar and Welch statistics, that runs over folds
+resume across sessions, and that `configs/generalization.yaml` matches the
 code.
 
 ## Roadmap
@@ -463,7 +517,7 @@ code.
 | 1 | NEU baseline: data audit, preprocessing, HOG + DT / SVM, custom CNN, evaluation, error analysis, demo | done |
 | 2 | Leakage control (near-duplicates), classical branch: LBP and GLCM, Random Forest, XGBoost, logistic regression, k-NN, grouped CV tuning, ablations | done |
 | 3 | CNN study: VGG-style, ResNet, DenseNet, MobileNet, transfer learning, efficiency benchmarks, Grad-CAM | done |
-| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net and DAGM detection done) |
+| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net, DAGM detection and generalization done) |
 
 See [`docs/methodology.md`](docs/methodology.md) for the design rationale and
 [`docs/experiments.md`](docs/experiments.md) for detailed results.

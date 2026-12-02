@@ -4,12 +4,13 @@ This document records what was run, how, and what the results mean. Every
 number here is produced by the scripts in `scripts/` and can be regenerated
 with `bash scripts/run_all.sh`; the raw metrics live in
 `experiments/results/` and the run log in `experiments/logs/runs.csv`. The
-notebooks (`notebooks/01` to `07`) show the same results with their code.
+notebooks (`notebooks/01` to `08`) show the same results with their code.
 Sections 1 to 12 cover the classical branch and the first CNN (Phase 2);
 sections 13 to 20 the CNN architecture study and transfer learning (Phase 3);
 sections 21 to 28 U-Net segmentation on KolektorSDD (Phase 4-2); sections 29
-to 35 defect detection on DAGM 2007 (Phase 4-3). The Phase 4 runs keep their
-records in `experiments/logs/`.
+to 35 defect detection on DAGM 2007 (Phase 4-3); sections 36 to 41 what makes
+that detection generalize: starting weights and input size (Phase 4-4). The
+Phase 4 runs keep their records in `experiments/logs/`.
 
 ## 1. Setup
 
@@ -1173,17 +1174,329 @@ ResNet-18 rows: mean +- standard deviation over five seeds.
 ## 35. Phase 4-3 limitations
 
 * DAGM is synthetic: ten generated textures with generated defects. Errors
-  that remain are concentrated in two classes and depend on defect size; how
-  this transfers to real surfaces is the question of Phase 4-4.
+  that remain are concentrated in two classes and depend on defect size;
+  real surfaces were not tested.
 * The size decision was a near tie (0.0050 against a needed 0.0051) made on
   two seeds per size. The test errors suggest 512 px could help classes 5
-  and 8; that was not tested, because the test set has now been seen.
+  and 8; the test set had been seen, so Phase 4-4 tested this by
+  cross-validation of the Train side (section 39).
 * The custom CNN was tested in one form. A version that keeps local evidence
   (global max pooling, or more depth before pooling) might work; it was not
   part of the protocol. Without a ResNet-18 trained from scratch, the
   question "does pretraining still matter with 6,440 images" is not
-  answered: the comparison mixes pretraining and architecture.
+  answered here: the comparison mixes pretraining and architecture
+  (Phase 4-4 answers it, section 37).
 * Labels are coarse ellipses, so defect sizes above are upper bounds and no
   localization is scored here.
 * Compiled ResNet-18 training is not bit-reproducible across processes on
   this software stack; the main runs and test inference are eager.
+
+## 36. Phase 4-4 setup: what makes DAGM detection generalize
+
+Phase 4-3 left two questions open, and the project plan asks a third:
+
+1. **Does pretraining matter with 6,440 training images?** Phase 4-3 compared
+   ResNet-18 from ImageNet with a small custom CNN from scratch, which mixes
+   pretraining and architecture. Here the network is fixed (ResNet-18, the
+   Phase 4-3 recipe, 256 px) and only the starting weights change.
+2. **Do weights tuned on NEU carry over to DAGM?** The Phase 3 ResNet-18 was
+   fine-tuned from ImageNet on NEU steel surfaces. Does starting from it beat
+   starting from ImageNet alone?
+3. **Does 512 px find the small defects?** Phase 4-3 kept 256 px by a near
+   tie, and its test errors suggested 512 px would miss fewer defective
+   images of classes 5 and 8. The test set has been seen, so this is answered
+   without it.
+
+| Study | Arms | Seeds | Data for decisions |
+|---|---|---|---|
+| Starting weights | random (He initialization), ImageNet (the Phase 4-3 main runs, reused), NEU (the Phase 3 ResNet-18, its 6-class head replaced by a new 2-class head) | 5 | validation |
+| Linear probes | the same three, frozen: logistic regression on the 512 pooled features | 1 | 5-fold CV on the training split |
+| Input size | ImageNet at 256 and at 512 px, 5-fold cross-validation of the official Train side (8,050 images) | 2 | the held-out folds |
+
+**Rules** (`src/idefect/training/generalization_protocol.py`, written before
+the first run; `configs/generalization.yaml` holds the same values and a test
+checks them):
+
+* Random weights may need longer than 30 epochs, so a pilot (seeds 0 and 1,
+  validation only) tries 30, 60 and 120. A budget fails if any seed's final
+  validation AP is below 0.5. From the shortest budget that did not fail, a
+  longer one replaces it only if it lowers the mean validation BER by at least
+  max(spread of the two seeds, 0.005). If every budget fails, random weights
+  get no main runs and are reported as failed.
+* The NEU checkpoint is pinned by its SHA-256 hash. Its pretrained layers
+  learn 10 times slower than the new head, exactly as for ImageNet.
+* Size hypothesis, stated before the runs: at 512 px fewer defective images
+  of classes 5 and 8 are missed. Test: an exact two-sided McNemar test per seed
+  on those images (the same image, fold and seed at both sizes). Supported
+  only if 512 px misses fewer in both seeds with p < 0.05 in both. Every
+  Train-side image is predicted by a model that never saw it (final weights,
+  threshold 0.5, so nothing is chosen on the held-out fold).
+* The test set is read once, by one script, after every threshold is written
+  to disk from validation. ImageNet keeps its Phase 4-3 thresholds, and its
+  runs must reproduce their saved Phase 4-3 test probabilities bit for bit.
+  Starting weights are compared on test with Welch's t-test over the five
+  seeds; nothing is chosen from it. The cross-validation models are also
+  scored on test, as a check made after the size hypothesis came from test
+  errors, not as an unbiased estimate.
+
+**Amendment** (dated 2026-12-02, written into the protocol after pilot 1 and
+before any run of pilot 2; section 37 explains it): random weights get a second
+pilot with the exact ImageNet recipe. Pilot 1 stays on record.
+
+Training time: pilot 1 and pilot 2, 39 min each; NEU runs, 15 min;
+cross-validation, 2.3 h over two sessions (2.8 min per run at 256 px, 11.1 min
+at 512 px); test evaluation, 3 min. A session that continues a stage first
+retrains a finished run for three epochs; the second cross-validation session
+did, and reproduced every logged value.
+
+## 37. Random weights: two pilots, both failed (validation only)
+
+| Budget | Pilot 1 AP, seeds 0 / 1 | Pilot 1 wrong images | Pilot 2 AP, seeds 0 / 1 | Pilot 2 wrong images | Pilot 2 final training loss |
+|---|---|---|---|---|---|
+| 30 epochs | 0.251 / 0.146 | 192 / 209 | 0.265 / 0.437 | 191 / 159 | 0.323 / 0.276 |
+| 60 epochs | 0.242 / 0.251 | 192 / 192 | 0.698 / 0.384 | 132 / 213 | 0.111 / 0.095 |
+| 120 epochs | 0.382 / 0.247 | 177 / 192 | 0.638 / 0.471 | 142 / 180 | 0.015 / 0.004 |
+| ImageNet weights, 30 epochs (reference) | 0.998 (five seeds) | 4.0 | | | 0.0017 to 0.0035 |
+
+Wrong images are out of 1,610 validation images, 209 of them defective; AP is
+average precision, where a random ranking scores 0.130.
+
+**Pilot 1** (every layer at learning rate 1e-3) **failed every budget: an
+optimization failure.**
+* The training loss stayed at 0.32 to 0.39, next to 0.386, the loss of a model
+  that knows only that 13 percent of the images are defective.
+* The runs predicted "normal" for every validation image in 7 to 52 of their
+  epochs (up to 18 in a row), with swings to 101 to 471 false alarms in
+  between.
+* The final models find the 17 defective validation images of class 6 and
+  nothing else (one run finds nothing; one also finds 16 of class 9). Class 6
+  is also the one class that all three LBP + GLCM classifiers of Phase 4-3
+  found completely (17 of 17): its defects change the statistics of the
+  whole image.
+* The one run that improved late (120 epochs, seed 0: AP 0.267 to 0.382) did
+  so in its last 12 epochs, when the decaying learning rate had fallen below
+  1e-4.
+
+**Why the amendment.** The design changed two things at once: random weights
+learned at 1e-3 in every layer, the pretrained arms at 1e-4 in the backbone.
+Pilot 1 could not tell "no pretraining" from "too high a learning rate". Pilot
+2 trains random weights with the exact ImageNet recipe (backbone 1e-4, new
+head 1e-3), so only the starting weights differ.
+
+**Pilot 2 failed too, for a different reason: it does not generalize.**
+* Optimization now works: the training loss falls to 0.004 and 0.015 at 120
+  epochs, close to the ImageNet runs' 0.002 to 0.004. The network fits its
+  6,440 training images.
+* Validation AP stops rising after about 40 to 60 epochs at 0.38 to 0.70, and
+  the two seeds differ widely.
+* By the rule, a budget fails if any seed is below AP 0.5, and every budget
+  has one. The mean AP of 60 and 120 epochs (0.541, 0.554) is above 0.5; the
+  rule looks at every seed because a model that works for one seed and not
+  the other is not a method.
+
+**Conclusion.** With the same network, recipe and data, random weights reach a
+validation AP of about 0.55, against 0.998 from ImageNet. Random weights can
+memorize the training set, so the gap is generalization, not capacity: the
+pretrained features are what make 6,440 images enough. Random weights have no
+main runs, as the rule says.
+
+![Pilot 1: random weights, every layer at 1e-3](figures/gen_scratch_pilot_curves.png)
+
+![Pilot 2: random weights with the ImageNet recipe](figures/gen_scratch_pilot2_curves.png)
+
+## 38. NEU weights and linear probes (validation only)
+
+Five seeds from the NEU checkpoint, 30 epochs, against the Phase 4-3 ImageNet
+runs:
+
+| Starting weights | BER at 0.5 | AP | Wrong images per seed (of 1,610) | AP after epoch 1 |
+|---|---|---|---|---|
+| ImageNet (Phase 4-3) | 0.0092 +- 0.0032 | 0.9979 +- 0.0014 | 4, 3, 2, 6, 5 (mean 4.0) | 0.791 (0.764 to 0.819) |
+| NEU (ImageNet, then NEU) | 0.0096 +- 0.0024 | 0.9982 +- 0.0013 | 3, 5, 3, 4, 5 (mean 4.0) | 0.848 (0.736 to 0.892) |
+
+The NEU weights start faster (higher AP after one epoch) but the two meet by
+epoch 2 to 3 and end the same.
+
+**Linear probes** ask what each starting point offers before any training on
+DAGM: the network is frozen, and a logistic regression is fitted on its 512
+pooled features of the training images. C is chosen by 5-fold cross-validation
+on the training split. The grid was widened once, from 100 to 1e4, because
+the NEU probe chose 100, the edge; that choice used training data only.
+
+| Frozen features | C | CV balanced accuracy | Validation AP | Validation ROC-AUC |
+|---|---|---|---|---|
+| Random | 1 | 0.505 | 0.147 | 0.523 |
+| ImageNet | 10 | 0.699 | **0.586** | **0.830** |
+| NEU | 1,000 | 0.641 | 0.473 | 0.778 |
+
+* **Random features carry nothing a linear model can use** (AP 0.147 against
+  0.130 for a random ranking).
+* **Frozen, ImageNet features are better for DAGM than NEU features.**
+  Fine-tuning on six steel classes specialized the features and lost some of
+  the general texture information DAGM needs.
+* **Full fine-tuning erases the difference** within two or three epochs. On
+  DAGM, NEU weights are a different starting point, not a better one.
+
+![Starting weights: ImageNet and NEU, five seeds each](figures/gen_init_curves.png)
+
+## 39. Input size: 5-fold cross-validation of the Train side
+
+The official Train side (8,050 images, 1,046 defective) is split into five
+folds of 1,610 images, stratified by class and defect flag
+(`data/splits/dagm_train_cv5.json`). Each fold is held out once, so each model
+trains on 6,440 images, the size of the Phase 4-3 training set. Each image is
+predicted once per seed and size by a model that never saw it.
+
+**Not overfitting.** The training loss falls to 0.001 to 0.004 at 256 px and to
+0.0001 to 0.0026 at 512 px. The models fit their training folds almost
+perfectly, yet the held-out folds keep improving:
+* averaged over epochs 21 to 30, held-out errors are lower than over epochs 5
+  to 10 in 19 of the 20 runs (equal in one);
+* the held-out loss is lower at epoch 30 than at epoch 5 in 19 of the 20 runs.
+
+At 512 px the held-out loss of 6 runs ends 3.5 to 6.5 times above its minimum
+while the ranking stays perfect. That is overconfidence on the few images still
+missed, not lost accuracy.
+
+**Out-of-fold result** (final weights, threshold 0.5, all 8,050 images):
+
+| Seed | Size | AP | BER | Wrong images | Missed in classes 5 and 8 (of 220) |
+|---|---|---|---|---|---|
+| 0 | 256 | 0.9966 | 0.0076 | 16 | 11 |
+| 0 | 512 | 1.0000 | 0.0038 | 8 | 3 |
+| 1 | 256 | 0.9973 | 0.0076 | 16 | 11 |
+| 1 | 512 | 1.0000 | 0.0014 | 3 | 1 |
+
+**The hypothesis is supported.**
+
+| Seed | Classes 5 and 8: missed only at 256 px | missed only at 512 px | exact McNemar p | All images: p |
+|---|---|---|---|---|
+| 0 | 10 | 2 | 0.039 | 0.077 |
+| 1 | 11 | 1 | 0.0063 | 0.0023 |
+
+* **Class 8: a resolution effect.** Both seeds miss the same 6 class 8 images
+  at 256 px, and find all 6 at 512 px. Their labels cover 0.06 to 0.10 percent
+  of the image, the smallest in the data (only about 4 percent of defective
+  images have labels under 0.2 percent). Averaging 2 x 2 pixels into one
+  loses them.
+* **Class 5 improves less, and not for size:** 5 misses become 3 (seed 0) and
+  1 (seed 1). Its missed defects have labels of 0.8 to 3 percent of the
+  image, not small, so the class 5 gain is not a small-defect effect.
+* **512 px is not better everywhere.**
+  * Class 4: seed 0 misses 4 at 512 px against 2 at 256 px.
+  * Class 2: seed 1 misses 1 at 512 px against none.
+  * All images: seed 0's gain (16 to 8 wrong) is not significant
+    (p = 0.077); seed 1's is.
+  * Seed 0's p = 0.039 is just under 0.05; requiring both seeds is what makes
+    the result hold.
+* **No false alarms** at either size in either seed (0 of 7,004 normal
+  images). Every error is a missed defect.
+* **At 512 px most misses are the threshold, not the ranking.** In 9 of the
+  10 folds at 512 px, every defective image scores above every normal one
+  (ROC-AUC exactly 1), and 9 misses at 0.5 still lie inside those folds. At
+  256 px, one fold ranks perfectly.
+* **Cost:** 512 px takes four times as long per run (11.1 against 2.8 min)
+  and 4.3 against 1.3 GB of GPU memory.
+
+![Held-out curves of the 20 cross-validation runs](figures/gen_cv_curves.png)
+
+![Missed defects per class, out of fold](figures/gen_cv_per_class.png)
+
+![The same images at 256 and 512 px: classes 5 and 8, and the size of missed defects](figures/gen_cv_paired.png)
+
+## 40. Test result (evaluated once)
+
+Thresholds from validation by the Phase 4-3 rule were written before any test
+image was read:
+* NEU final weights: 0.40 (best checkpoint 0.50);
+* ImageNet: its Phase 4-3 0.35;
+* probes: random 0.05, ImageNet 0.40, NEU 0.45.
+
+The Phase 4-3 ImageNet runs reproduced their saved test probabilities bit for
+bit.
+
+**Starting weights** (five seeds, mean +- standard deviation):
+
+| Starting weights | AP | ROC-AUC | BER at 0.5 | BER at the validation threshold | Wrong images at 0.5 (of 8,050) | Sensitivity | Best checkpoint: BER |
+|---|---|---|---|---|---|---|---|
+| ImageNet (Phase 4-3) | 0.9961 +- 0.0010 | 0.9987 | 0.0107 +- 0.0014 | 0.0100 +- 0.0013 (0.35) | 22.8 | 0.979 | 0.0121 +- 0.0020 |
+| NEU | 0.9972 +- 0.0004 | 0.9991 | 0.0095 +- 0.0010 | 0.0089 +- 0.0007 (0.40) | 20.4 | 0.981 | 0.0115 +- 0.0037 |
+| Random | failed both pilots (validation AP about 0.55 at best) | | | | | | |
+
+* **NEU against ImageNet: no significant difference.** Welch's t-test gives
+  BER at 0.5: -0.0011, p = 0.18; at the validation thresholds: -0.0011,
+  p = 0.16; AP: +0.0011, p = 0.056. The seeds overlap (wrong images 18, 20,
+  23, 19, 22 against 20, 20, 22, 27, 25). Validation said the same.
+* **The starting weights do not change where the errors are.** Classes 5 and
+  8 hold 16.4 missed defects per seed with NEU weights and 16.0 with ImageNet.
+  13 defective images are missed by all five NEU seeds, 10 of them among the
+  11 that all five ImageNet seeds miss.
+* **The validation threshold transferred again:** 0.40 removed 0 to 3 errors
+  per NEU seed and added no false alarm.
+* **The best checkpoint was worse on test again** (25.2 against 20.4 wrong
+  images; seed 3: 39 against 19), the third time in this project.
+
+**Linear probes on test** (prior 0.131):
+
+| Frozen features | AP | ROC-AUC | BER at its threshold |
+|---|---|---|---|
+| Random | 0.140 | 0.518 | 0.488 (0.05: flags 86 percent of normal images) |
+| ImageNet | **0.546** | **0.812** | 0.297 (0.40) |
+| NEU | 0.445 | 0.764 | 0.361 (0.45) |
+
+Same order and similar values as on validation.
+
+**Input size, checked after the fact.** The ten fold models of each size,
+each trained on 6,440 Train-side images, scored on the test set:
+
+| Size | AP | BER at 0.5 | Wrong images per model (range) | Missed in classes 5 and 8 per model | False alarms, all 10 models |
+|---|---|---|---|---|---|
+| 256 | 0.9972 +- 0.0007 | 0.0097 +- 0.0021 | 20.6 (13 to 26) | 14.9 (10 to 19) | 2 |
+| 512 | **0.9999 +- 0.0002** | **0.0018 +- 0.0007** | **3.8 (1 to 6)** | **1.2 (0 to 3)** | 1 |
+
+* **The 256 px fold models reproduce Phase 4-3:** 20.6 wrong images against
+  22.8, trained on different Train-side subsets of the same size. The Phase
+  4-3 result was not a lucky split.
+* **512 px makes five times fewer errors on test,** and every 512 px model
+  misses fewer class 5 and 8 defects than every 256 px model (at most 3
+  against at least 10).
+* **The hardest images are found at 512 px.**
+  * 11 defective test images are missed by all ten 256 px models; 10 of them
+    are among the 11 that all five Phase 4-3 seeds miss.
+  * No image is missed by all ten 512 px models.
+  * Of the 11 images every Phase 4-3 seed misses, 8 are found by all ten
+    512 px models.
+  * The 4 images still missed by at least five 512 px models are in classes
+    2, 2, 8 and 10.
+* **Class 4 is again slightly worse at 512 px** (0.5 against 0.2 misses per
+  model), as in cross-validation.
+* **Not an unbiased estimate.** Classes 5 and 8 were chosen from the Phase 4-3
+  test errors, so this test result cannot confirm the choice of classes. The
+  confirmatory evidence is the cross-validation of section 39, which never
+  used the test set. But the size was not chosen on test, the fold models
+  were trained before the test set was read, and the drop covers all classes
+  (20.6 to 3.8 wrong images).
+
+The Phase 4-3 model stays as declared (256 px); its reported test result does
+not change. For later use (the app, Phase 4-5), the cross-validation evidence,
+made without the test set, favours 512 px at four times the compute.
+
+![Starting weights on test: balanced error and AP per seed, misses per class, probes](figures/gen_init_test.png)
+
+![Input size on test: the fold models per class](figures/gen_cv_test.png)
+
+## 41. Phase 4-4 limitations
+
+* **Random weights failed with two recipes.** Other remedies (a longer
+  warm-up, stronger augmentation, a different normalization or optimizer, or
+  more data) were not tried. "Pretraining is needed" holds for this network,
+  recipe and data size, not in general.
+* **One source of NEU weights.** NEU differs from ImageNet by one extra
+  fine-tuning stage on 1,800 small steel images; a larger or closer source
+  might help. The linear probe is one linear model on pooled features: it
+  measures what is linearly available, not what fine-tuning can reach.
+* **Two seeds per size.** The class 5 effect is weak in seed 0, class 4 got
+  worse at 512 px in one seed, and seed 0's p = 0.039 is near the limit.
+* **The test check of input size is post hoc,** as section 40 says.
+* **DAGM is synthetic and its labels are coarse ellipses,** so defect sizes
+  are upper bounds, and no real-surface test was part of this study.

@@ -39,12 +39,14 @@ def threshold_free(p: np.ndarray, y: np.ndarray) -> Dict[str, float]:
     return {"auroc": float(roc_auc_score(y, p)), "ap": float(average_precision_score(y, p))}
 
 
-def per_class_errors(p: np.ndarray, y: np.ndarray, cls: np.ndarray, t: float) -> Dict[int, Dict[str, int]]:
+def per_class_errors(p: np.ndarray, y: np.ndarray, cls: np.ndarray, t: float) -> Dict[str, Dict[str, int]]:
+    """Errors per class. Keys are class numbers as strings, the form JSON stores, so a result reads the same
+    in memory and after saving."""
     out = {}
     for c in np.unique(cls):
         m = cls == c
         tp, fp, fn, tn = (int(x) for x in counts(p[m], y[m], t))
-        out[int(c)] = {"images": int(m.sum()), "defective": int(y[m].sum()), "missed": fn, "false_alarms": fp}
+        out[str(int(c))] = {"images": int(m.sum()), "defective": int(y[m].sum()), "missed": fn, "false_alarms": fp}
     return out
 
 

@@ -111,8 +111,9 @@ def test_detection_metrics():
     tf = D.threshold_free(p, y)
     assert tf["auroc"] == pytest.approx(roc_auc_score(y, p)) and tf["ap"] == pytest.approx(average_precision_score(y, p))
     pc = D.per_class_errors(p, y, np.array([1, 1, 1, 2, 2, 2]), 0.5)
-    assert pc[1] == {"images": 3, "defective": 2, "missed": 1, "false_alarms": 1}
-    assert pc[2]["missed"] == 0 and pc[2]["false_alarms"] == 0
+    assert pc["1"] == {"images": 3, "defective": 2, "missed": 1, "false_alarms": 1}
+    assert pc["2"]["missed"] == 0 and pc["2"]["false_alarms"] == 0
+    assert json.loads(json.dumps(pc)) == pc                     # the same keys in memory and after saving
 
 
 def _sets(tmp_path):

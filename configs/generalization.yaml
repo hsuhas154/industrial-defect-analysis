@@ -1,0 +1,44 @@
+# DAGM generalization study (Phase 4-4): the settings and rules of the reported runs, in one place.
+# The code holds the same values (idefect.training.generalization_protocol, idefect.training.linear_probe);
+# tests/test_generalization_config.py fails if this file and the code differ. Everything else (recipe,
+# threshold rule, split) is the Phase 4-3 setting in configs/dagm.yaml.
+
+network: {arch: resnet18_imagenet, finetune: full}   # torchvision ResNet-18, the Phase 4-3 network
+
+starting_weights:                     # study 1, at 256 px
+  size: 256
+  inits: [random, imagenet, neu]
+  backbone_lr_mult: {random: 1.0, imagenet: 0.1, neu: 0.1}
+  neu_checkpoint: experiments/results/resnet18_imagenet_full.pt   # Phase 3: ImageNet, then fine-tuned on NEU
+  neu_sha256: 46d71ffa5fc4ced2b23ed706c9414cfe798d8ce50e8b7aef875195b6baaa3efb
+  pretrained_epochs: 30
+  main_seeds: [0, 1, 2, 3, 4]
+  imagenet_runs: the Phase 4-3 main runs, reused as they are
+
+random_weights_pilot:                 # validation only; chooses the budget of random weights
+  budgets: [30, 60, 120]
+  seeds: [0, 1]
+  min_gain: 0.005                     # a longer budget must lower mean BER by max(seed spread, this)
+  failed_below_ap: 0.5                # a budget fails if any seed's final validation AP is below this
+  pilot_2_backbone_lr_mult: 0.1       # amendment of 2026-12-02 (protocol docstring): the ImageNet recipe
+  decided: {pilot_1: failed, pilot_2: failed}   # so random weights have no main runs
+
+linear_probes:                        # frozen 512-number pooled features, logistic regression
+  C_grid: [1.0e-4, 1.0e-3, 1.0e-2, 1.0e-1, 1.0, 10.0, 100.0, 1.0e+3, 1.0e+4]
+  cv: "5-fold, stratified by DAGM class and defect flag, scoring balanced accuracy, training split only"
+  random_backbone_seed: 0
+
+input_size:                           # study 2
+  folds: 5
+  fold_seed: 0
+  fold_file: data/splits/dagm_train_cv5.json   # the official Train side (8,050 images); test never used
+  sizes: [256, 512]
+  seeds: [0, 1]
+  init: imagenet
+  epochs: 30
+  hypothesis_classes: [5, 8]          # 512 px misses fewer of their defective images
+  test: exact two-sided McNemar per seed; supported only if both seeds miss fewer at 512 px with p < alpha
+  alpha: 0.05
+
+outputs:
+  run_folder: experiments/logs/generalization
