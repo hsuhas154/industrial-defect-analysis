@@ -11,7 +11,8 @@ sections 21 to 28 U-Net segmentation on KolektorSDD (Phase 4-2); sections 29
 to 35 defect detection on DAGM 2007 (Phase 4-3); sections 36 to 41 what makes
 that detection generalize: starting weights and input size (Phase 4-4);
 section 42 the models behind the app and section 43 why the app aligns the
-width of KolektorSDD uploads (Phase 4-5). The Phase 4 runs keep their
+width of KolektorSDD uploads (Phase 4-5); section 44 the HTTP API and
+continuous integration (Phase 4-6). The Phase 4 runs keep their
 records in `experiments/logs/`.
 
 ## 1. Setup
@@ -1657,4 +1658,134 @@ does with a foreign image:
   sigmoid output never reaches 1, so the app now shows anything from 0.99999
   up as "above 99.999%". That is also true for the tree and neighbour votes of
   exactly 1.
+
+## 44. Phase 4-6: the HTTP API and continuous integration
+
+**Why an API.** The Streamlit app is for a person who uploads an image and
+looks at the result. On a production line, camera software sends each image
+to a service and needs the answer as data. `app/api.py` (FastAPI, served by
+Uvicorn) gives the same three answers as JSON: `POST /neu/classify`,
+`POST /kolektor/segment` and `POST /dagm/detect`. `GET /health` and
+`GET /models` report which models are present, with their provenance,
+thresholds and test results, and `/docs` is an interactive page to try
+every endpoint.
+
+**One implementation for both front ends.** The app's own logic moved into
+`src/idefect/inference/service.py`: decoding uploads, the NEU centre crop and
+its warnings, the model comparison, the seen-image messages, and reading the
+annotation of a dataset image. The app and the API both call it, and a test
+drives both with the same uploads and requires the same verdicts, displayed
+numbers, warnings and seen messages.
+
+**Decisions, from measurements on this laptop.**
+
+The raw probability grid is not sent; the mask and an optional 8-bit
+probability map are sent as PNG:
+
+| Response for a native KolektorSDD image (1,263 x 500) | Size |
+|---|---|
+| JSON list of the float probabilities | 14,247 KB |
+| JSON list rounded to 4 decimals | 4,795 KB |
+| float16 binary, base64 | 1,645 KB |
+| 8-bit probability PNG, base64 | 4 to 9 KB |
+| mask PNG, base64 (always sent) | 3 to 4 KB |
+
+* Building the float JSON took 220 ms on the server and parsing it 104 ms on
+  the client, against 37 ms for the U-Net itself on the GPU.
+* The decision (above the threshold or not) is made on the server at full
+  precision either way. The 8-bit map gives the probabilities in steps of
+  1/255 for a client that wants its own threshold.
+
+Grad-CAM is off by default:
+
+| Model (library call) | Without Grad-CAM | With Grad-CAM | Times slower |
+|---|---|---|---|
+| DAGM ResNet-18, 512 px, CPU | 32 ms | 120 ms | 3.8 |
+| DAGM ResNet-18, 512 px, GPU | 11 ms | 20 ms | 1.8 |
+| NEU ResNet-18, CPU (as the app runs it) | 6 ms | 29 ms | 4.9 |
+
+It explains a result to a person; a machine on a line does not need it for
+every image, and on a CPU it makes each request 4 to 5 times slower.
+
+**One model call at a time.** FastAPI serves requests on several threads.
+Grad-CAM attaches hooks to a shared network, so two requests must not run
+inside it together. With the lock removed, concurrent Grad-CAM requests
+crashed (`RuntimeError: can't retain_grad on Tensor that has
+requires_grad=False`). With it, they return exactly the sequential answers, and
+a test checks this. One laptop GPU or CPU gains little from running two
+model calls at once.
+
+**Over HTTP** (Uvicorn on this laptop, GPU, after each model's first call):
+
+| Request | Time | Response |
+|---|---|---|
+| `/kolektor/segment`, native image | 38 ms | 4,150 bytes (7,680 with the probability map) |
+| `/dagm/detect` | 6 ms | 531 bytes |
+| `/dagm/detect` with Grad-CAM | 16 to 18 ms | 2,001 bytes |
+| `/neu/classify`, one model | 12 ms | |
+| `/neu/classify`, one model with Grad-CAM | 38 to 45 ms | |
+| `/neu/classify`, all 20 models compared | 0.26 to 0.28 s | |
+
+* The first call to each model loads it: 1.5 s for the DAGM detector, and
+  3.2 s for the first KolektorSDD request, which also loads the index of
+  16,483 dataset images.
+* On a CPU the U-Net takes about 0.6 s per image, and as much for a small
+  upload as for a native one. It always runs on at least the 1,296 x 512
+  training canvas, as in training.
+
+**What the API refuses, and how:**
+* an unreadable or empty file: 400;
+* a missing form field: 422;
+* Grad-CAM asked of a classical NEU model: 422;
+* an unknown NEU model name: 404, with the list of available models;
+* a file over 20 MB or an image side over 4,096 px: 413;
+* a model that has not been exported: 503, naming the script that exports it.
+
+The NEU near-duplicate copy check of the app is not offered: it needs the
+NEU dataset and takes seconds per image.
+
+**Continuous integration** (`.github/workflows/tests.yml`). On every push
+and pull request, a fresh GitHub machine (Ubuntu, no GPU) takes these steps:
+
+1. Checks out the commit.
+2. Installs CPU-only PyTorch, then `requirements.txt`, on Python 3.10 (the
+   oldest version `pyproject.toml` allows) and on 3.12.
+3. Checks that every package imports.
+4. Runs the whole suite with skip reasons printed.
+
+Setting it up found two gaps that local runs could not show:
+* `xgboost` was missing from `requirements.txt`, although a trained NEU
+  model needs it to load. A fresh install could not have opened that model.
+  The API packages (`fastapi`, `uvicorn`, `python-multipart`, and `httpx2`
+  and `httpx` for the tests) are now listed too.
+* Several tests skip themselves when a package such as `streamlit` or
+  `torch` is missing (`pytest.importorskip`). On a machine without it they
+  would be skipped, not failed, and the run would still look green. The
+  explicit import step makes a missing package fail the run.
+
+The suite needs neither the datasets nor the trained models. On a clean
+copy of the repository (no `data/raw`, no `experiments/results` or
+`experiments/app`) and with an empty PyTorch weights cache, all tests passed
+and nothing was downloaded. The tests use synthetic images, tiny NEU models
+trained on them, and randomly initialised DAGM and KolektorSDD networks. They
+therefore check the code paths, not the accuracy of the real models. Those
+checks need the datasets and the trained models, so they stay local:
+`scripts/app_models.py` (each app model reproduces its logged validation
+numbers) and `scripts/app_kolektor_alignment.py`.
+
+**Checked before the first push.** A script on this laptop ran the
+workflow's own `run:` commands, read from `tests.yml`. Each run used a fresh
+virtual environment for Python 3.10 and for 3.12, on a copy of only the files
+git tracks: no datasets, no trained models, and an empty weights cache.
+Both passed, each with 248 tests passed and 1 skipped (the GPU-only test),
+and no weights were downloaded.
+
+* pip chose newer libraries than the development environment: PyTorch
+  2.15.0 on Python 3.12 and 2.14.1 on 3.10, FastAPI 0.165, NumPy 2.5 and
+  OpenCV 5.1. So the two Python versions also test two PyTorch releases.
+* The only warning was Starlette's notice that its test client should move
+  from `httpx` to its successor `httpx2`. With `httpx2` installed the warning
+  is gone and the tests pass on both versions, so both packages are listed.
+  Starlette uses `httpx2` when it is present, and older Starlette releases
+  allowed by the version bounds still need `httpx`.
 

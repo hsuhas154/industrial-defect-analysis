@@ -1,5 +1,7 @@
 # Automated Industrial Surface Defect Analysis
 
+[![tests](https://github.com/hsuhas154/industrial-defect-analysis/actions/workflows/tests.yml/badge.svg)](https://github.com/hsuhas154/industrial-defect-analysis/actions/workflows/tests.yml)
+
 **Classical computer vision and machine learning versus CNN-based deep learning for steel-surface defect classification.**
 
 A modular, reproducible computer-vision project that classifies hot-rolled
@@ -226,6 +228,8 @@ the test images are genuinely new.
 | Unified inference with input checks (colour, brightness or contrast outside the training range, low confidence, uncalibrated tree and k-NN probabilities) | `src/idefect/inference/` |
 | Streamlit app, three tabs. NEU: which defect (model comparison with a disagreement warning, Grad-CAM, centre-crop of non-square uploads, an "is this a copy of a NEU image?" check). KolektorSDD: where is the defect (U-Net mask and probability map). DAGM: is there a defect (ResNet-18 at 512 px with Grad-CAM). Every tab says when an upload is an image the model trained on | `app/streamlit_app.py`, `src/idefect/inference/` |
 | App models for KolektorSDD and DAGM, exported with their thresholds, provenance and reference statistics, chosen by rules that use no test result | `scripts/app_models.py`, `configs/app.yaml` |
+| HTTP API (FastAPI + Uvicorn) for the same three questions: JSON answers, masks and maps as PNG, the app's warnings and seen check from one shared implementation, one model call at a time | `app/api.py`, `src/idefect/inference/service.py` |
+| Continuous integration: every push installs the project on a fresh machine (Python 3.10 and 3.12, CPU-only PyTorch) and runs the tests | `.github/workflows/tests.yml` |
 | U-Net for defect segmentation at native resolution (padding masked out), per-image Dice + BCE loss | `src/idefect/models/unet.py`, `src/idefect/data/kolektor_seg.py`, `src/idefect/training/train_unet.py` |
 | Resumable U-Net protocol: loss-weight study, five seeds per fold, reproducibility probe per session, pre-registered rules | `src/idefect/training/unet_protocol.py`, `scripts/unet_main.py` |
 | Segmentation evaluation: per-fold validation threshold, one-time test evaluation, overlays and failure galleries | `src/idefect/evaluation/segmentation.py`, `scripts/unet_threshold.py`, `scripts/unet_test_eval.py`, `scripts/unet_figures.py` |
@@ -241,6 +245,7 @@ the test images are genuinely new.
 industrial-defect-analysis/
 ├── README.md
 ├── LICENSE
+├── .github/workflows/tests.yml # continuous integration: the tests on every push
 ├── pyproject.toml
 ├── requirements.txt
 ├── configs/
@@ -268,9 +273,10 @@ industrial-defect-analysis/
 │   ├── training/               # trainers, ablations, epoch and leakage studies
 │   ├── evaluation/             # metrics, error analysis, comparison, classical figures
 │   ├── visualization/          # plots, EDA, duplicate galleries, classical figures
-│   └── inference/              # unified Predictor and input checks
+│   └── inference/              # Predictor, detector, segmenter, input checks, seen index, shared answers (service.py)
 ├── app/
-│   └── streamlit_app.py        # interactive app: NEU, KolektorSDD and DAGM tabs
+│   ├── streamlit_app.py        # interactive app: NEU, KolektorSDD and DAGM tabs
+│   └── api.py                  # HTTP API with the same answers (FastAPI)
 ├── scripts/                    # command-line entry points (run_all.sh runs everything)
 ├── notebooks/                  # exploratory analysis
 ├── tests/                      # pytest suite (synthetic data, no download needed)
@@ -380,6 +386,21 @@ python scripts/app_kolektor_alignment.py   # optional: why the U-Net aligns uplo
 streamlit run app/streamlit_app.py
 ```
 
+Or serve the same models as an HTTP API (interactive documentation at
+http://localhost:8000/docs):
+
+```bash
+uvicorn api:app --app-dir app --port 8000
+curl -F "file=@data/raw/DAGM/Class3/Test/0040.PNG" localhost:8000/dagm/detect
+curl -F "file=@data/raw/KolektorSDD/kos10/Part0.jpg" -F probability_map=true localhost:8000/kolektor/segment
+curl -F "file=@data/raw/NEU-CLS/Sc_1.bmp" -F model=resnet18_imagenet_full.pt -F compare=true localhost:8000/neu/classify
+```
+
+The API answers in JSON with the app's verdicts, warnings and seen check;
+masks and maps come back as base64-encoded PNG. Grad-CAM (`gradcam=true`) and
+the probability map are off by default because they cost time and bytes
+(`docs/experiments.md`, section 44).
+
 The NEU tab uses the trained models in `experiments/results/`; its "copy of
 a NEU image" check reads the near-duplicate index built by
 `scripts/dataset_report.py`, so run that once first. The KolektorSDD and DAGM
@@ -469,12 +490,23 @@ any of them and the code differ.
 
 ## Tests
 
-The suite runs on a synthetic dataset, so it needs no download:
+The suite runs on a synthetic dataset and tiny models, so it needs no download
+and no trained model:
 
 ```bash
-pip install pytest
+pip install -r requirements.txt
 pytest
 ```
+
+The same suite runs on GitHub on every push
+(`.github/workflows/tests.yml`): a fresh machine installs `requirements.txt`
+on Python 3.10 and 3.12 with CPU-only PyTorch, checks that every package
+imports (some tests skip themselves when a package is missing, so a missing
+one must fail the run, not hide), and runs the tests. The one GPU-only test is
+skipped there with its reason printed. The checks on the real trained models
+need the datasets and the models, which are not in git, so they run locally:
+`scripts/app_models.py` (each app model reproduces its logged validation
+numbers) and `scripts/app_kolektor_alignment.py`.
 
 It covers preprocessing, classical CV operations, splitting (determinism,
 stratification, group handling across classes), the near-duplicate detector
@@ -524,7 +556,12 @@ roles), the DAGM detector (resize warning, Grad-CAM, brightness warning) and
 the KolektorSDD segmenter (output the input's size, native-size warning,
 width alignment that leaves 500 px images unchanged),
 every tab end to end with uploads, and that `configs/app.yaml` matches the
-export script.
+export script. For the API it checks that every endpoint gives the library's
+answer (the KolektorSDD mask pixel for pixel), that the API and the Streamlit
+app show the same verdicts, numbers, warnings and seen messages for the same
+uploads, that missing models, unreadable, empty or oversized files and
+unknown model names get clear errors, and that concurrent requests give the
+sequential answers (without the lock, concurrent Grad-CAM requests crash).
 
 ## Roadmap
 
@@ -533,7 +570,7 @@ export script.
 | 1 | NEU baseline: data audit, preprocessing, HOG + DT / SVM, custom CNN, evaluation, error analysis, demo | done |
 | 2 | Leakage control (near-duplicates), classical branch: LBP and GLCM, Random Forest, XGBoost, logistic regression, k-NN, grouped CV tuning, ablations | done |
 | 3 | CNN study: VGG-style, ResNet, DenseNet, MobileNet, transfer learning, efficiency benchmarks, Grad-CAM | done |
-| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net, DAGM detection and generalization done) |
+| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net, DAGM detection and generalization, the app, the API and CI done) |
 
 See [`docs/methodology.md`](docs/methodology.md) for the design rationale and
 [`docs/experiments.md`](docs/experiments.md) for detailed results.

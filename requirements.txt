@@ -1,5 +1,6 @@
 # Dependencies for the Industrial Surface Defect Analysis project.
-# Pinned with lower bounds; tested on Python 3.10 / 3.11 under Linux / WSL 2.
+# Pinned with lower bounds. Continuous integration (.github/workflows/tests.yml)
+# installs this file on Python 3.10 and 3.12 with CPU-only PyTorch and runs the tests.
 #
 # NOTE on newer NVIDIA GPUs (for example the RTX 50 series):
 #   The default `torch` wheel below works on most GPUs. If
@@ -14,6 +15,7 @@ pandas>=2.0
 opencv-python-headless>=4.8
 scikit-image>=0.21
 scikit-learn>=1.3
+xgboost>=2.0
 joblib>=1.3
 matplotlib>=3.7
 pyyaml>=6.0
@@ -23,8 +25,15 @@ torch>=2.2
 torchvision>=0.17
 streamlit>=1.50
 
-# Testing
+# HTTP API (app/api.py)
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+
+# Testing (the API tests' client: current Starlette uses httpx2, older releases httpx)
 pytest>=7.4
+httpx2>=2.0
+httpx>=0.27
 
 # Notebooks (optional)
 # jupyterlab>=4.0

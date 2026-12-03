@@ -427,6 +427,27 @@ network's 16 px grid. Without this, uploads of some widths got a false
 detection along their right edge on nearly every normal validation crop
 (`scripts/app_kolektor_alignment.py`, experiments section 43).
 
+## Stage J: the API and continuous integration
+
+**Question:** can other programs use the models, and does the project install
+and pass its tests on a machine that is not the one it was built on?
+
+**The API** (`app/api.py`, FastAPI and Uvicorn) answers the same three
+questions as the app, in JSON. The app and the API share one implementation
+of everything they say (`idefect.inference.service`), and a test requires
+them to agree on the same uploads. Masks and probability maps travel as PNG,
+not as lists of numbers (a native KolektorSDD map is about 14 MB as JSON and
+4 to 9 KB as PNG). Grad-CAM is optional because it makes a CPU request 4 to 5
+times slower. Model calls run one at a time, because Grad-CAM hooks on a
+shared network must not interleave between requests.
+
+**Continuous integration** (`.github/workflows/tests.yml`) installs the
+project on a fresh machine on every push (Python 3.10 and 3.12, CPU-only
+PyTorch), checks that every package imports, and runs the tests. The tests
+use synthetic images and tiny models, so they check the code without the
+licensed datasets or the trained weights; the checks on the real models stay
+local.
+
 ## Evaluation
 
 `idefect.evaluation` reports, on the held-out test split:

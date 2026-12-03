@@ -1,0 +1,57 @@
+# Continuous integration: on every push and pull request, a fresh GitHub machine
+# installs the project from requirements.txt and runs the whole test suite.
+#
+# The datasets and trained models are not in git (size and licences), so the
+# tests use synthetic images and tiny models; checks on the real models run
+# locally (scripts/app_models.py, scripts/app_kolektor_alignment.py). The one
+# GPU-only test is skipped here with its reason printed (-rs).
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]   # the oldest supported version and the one the project runs on
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install CPU-only PyTorch (the runners have no GPU)
+        run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install the requirements
+        run: python -m pip install -r requirements.txt
+
+      - name: Check that every package imports
+        # Some tests skip themselves when a package is missing; this step makes a
+        # missing package fail the run instead of hiding behind a skip.
+        run: >
+          python -c "import torch, torchvision, sklearn, xgboost, cv2, skimage, scipy, pandas, matplotlib,
+          yaml, PIL, streamlit, fastapi, uvicorn, python_multipart, httpx2, httpx, pytest;
+          print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available())"
+
+      - name: Run the tests
+        env:
+          MPLBACKEND: Agg
+        run: python -m pytest -o addopts="" -q -rs

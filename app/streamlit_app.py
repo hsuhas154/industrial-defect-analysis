@@ -38,16 +38,16 @@ import altair as alt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
-from PIL import Image  # noqa: E402
 
-from idefect.inference.input_check import agreement, centre_square, check_input, is_colour, percent  # noqa: E402
+from idefect.inference import service as SV  # noqa: E402
+from idefect.inference.input_check import is_colour, percent  # noqa: E402
 from idefect.inference.predict import Predictor  # noqa: E402
 
 # Trained NEU artifacts are read from here; IDEFECT_RESULTS_DIR overrides it.
 RESULTS_DIR = Path(os.environ.get("IDEFECT_RESULTS_DIR", _ROOT / "experiments" / "results"))
 # The KolektorSDD and DAGM app models (scripts/app_models.py); IDEFECT_APP_DIR overrides it.
 APP_DIR = Path(os.environ.get("IDEFECT_APP_DIR", _ROOT / "experiments" / "app"))
-UPLOAD_TYPES = ["bmp", "png", "jpg", "jpeg", "tif", "tiff"]
+UPLOAD_TYPES = SV.UPLOAD_TYPES
 
 st.set_page_config(page_title="Industrial Surface Defect Analysis", layout="wide")
 
@@ -102,27 +102,9 @@ def show_seen(gray: np.ndarray, model_name: str):
                    "(python scripts/app_models.py).")
         return None
     hit = lookup(idx, gray)
-    if hit is None:
-        st.info("Not a dataset image (no exact pixel match): the model has not seen it.")
-    elif hit["role"] == "training":
-        st.warning(f"This is {hit['dataset']} image **{hit['id']}**, one of the {model_name}'s **training** "
-                   "images: the result shows what it learned, not how well it generalizes.")
-    elif hit["role"] == "validation":
-        st.info(f"This is {hit['dataset']} image **{hit['id']}**, a **validation** image: it was not trained on, "
-                "but it helped choose the model's threshold, so the result is slightly optimistic.")
-    else:
-        st.success(f"This is {hit['dataset']} image **{hit['id']}**, a held-out **test** image: a fair test.")
+    report = SV.seen_report(hit, model_name)
+    getattr(st, report["level"])(report["message"])
     return hit
-
-
-def read_label(hit):
-    """The ground-truth mask of a matched dataset image, if it is on disk (bool array) or None."""
-    import cv2
-
-    if not hit or not hit.get("label") or not Path(hit["label"]).exists():
-        return None
-    m = cv2.imread(hit["label"], cv2.IMREAD_GRAYSCALE)
-    return None if m is None else m > 0
 
 
 def overlay(gray: np.ndarray, layers) -> np.ndarray:
@@ -152,18 +134,10 @@ def heat(gray: np.ndarray, values: np.ndarray, weight: float = 0.45) -> np.ndarr
 
 # ------------------------------------------------------------------ NEU tab
 def find_artifacts():
-    if not RESULTS_DIR.exists():
-        return []
-    return sorted(RESULTS_DIR.glob("*.joblib")) + sorted(RESULTS_DIR.glob("*.pt"))
+    return SV.find_artifacts(RESULTS_DIR)
 
 
-def load_test_metrics(artifact: Path):
-    """Test-split metrics saved next to the artifact by the training script."""
-    path = artifact.with_name(f"{artifact.stem}_metrics.json")
-    if not path.exists():
-        return None
-    with open(path) as fh:
-        return json.load(fh)
+load_test_metrics = SV.load_test_metrics
 
 
 @st.cache_resource(show_spinner="Loading the dataset index (once per session)...")
@@ -229,14 +203,10 @@ def show_copy_check(image: np.ndarray) -> None:
 
 def gradcam_overlay(predictor: Predictor, image: np.ndarray) -> np.ndarray:
     """RGB overlay of the Grad-CAM heat map (predicted class) on the image the CNN sees."""
-    import torch
     from matplotlib import colormaps
 
-    from idefect.evaluation.gradcam import GradCAM
-
-    proc = predictor.preprocess(image)
-    cams, _ = GradCAM(predictor.model)(torch.from_numpy(proc)[None, None].float())
-    heat_ = colormaps["jet"](cams[0])[..., :3]
+    proc, cam = SV.neu_gradcam(predictor, image)
+    heat_ = colormaps["jet"](cam)[..., :3]
     base = np.repeat(np.clip(proc, 0, 1)[..., None], 3, axis=2)
     return np.clip(0.55 * base + 0.45 * heat_, 0, 1)
 
@@ -253,11 +223,7 @@ def probability_chart(probabilities: dict) -> alt.Chart:
 
 def agreement_reference(names):
     """The NEU validation agreement reference, if it was computed for exactly these models."""
-    path = APP_DIR / "neu_agreement.json"
-    if not path.exists():
-        return None
-    ref = json.loads(path.read_text())
-    return ref if sorted(ref["models"]) == sorted(names) else None
+    return SV.agreement_reference(APP_DIR / "neu_agreement.json", names)
 
 
 def neu_tab() -> None:
@@ -308,20 +274,14 @@ def neu_tab() -> None:
         st.info("Upload an image to run inference.")
         return
 
-    original = np.array(Image.open(uploaded).convert("RGB"))
-    pil = Image.open(uploaded).convert("L")
-    full = np.array(pil)
+    decoded = SV.decode_neu(uploaded.getvalue())
+    if decoded is None:
+        st.error("The file could not be read as an image.")
+        return
+    original, full = decoded
     h, w = full.shape
-    square = h == w
-    image = centre_square(full) if (crop and not square) else full
-    result = predictor.predict(image)
-    warnings = check_input(original, predictor.reference, result.confidence, predictor.kind,
-                           n_neighbors=predictor.n_neighbors)
-    if not square:
-        warnings.insert(0, f"The image is not square ({w} x {h}); the models see its centred "
-                           f"{min(h, w)} x {min(h, w)} square." if crop else
-                        f"The image is not square ({w} x {h}) and is resized to a square, which stretches its "
-                        "texture more in one direction than the other; centre-cropping keeps its proportions.")
+    analysis = SV.neu_analyse(predictor, original, full, crop)
+    image, result, warnings = analysis.image, analysis.result, analysis.warnings
 
     col1, col2, col3 = st.columns([1, 1, 1.3])
     with col1:
@@ -331,11 +291,11 @@ def neu_tab() -> None:
             st.image(original, caption=f"Uploaded ({size}, colour; the models see it in grayscale)",
                      width="stretch")
         else:
-            st.image(pil, caption=f"Uploaded ({size}, grayscale)", width="stretch")
+            st.image(full, caption=f"Uploaded ({size}, grayscale)", width="stretch")
     with col2:
         st.subheader("What the model sees")
         st.image(predictor.preprocess(image), clamp=True, width="stretch",
-                 caption="After " + ("centre crop, " if crop and not square else "") + "resize and preprocessing")
+                 caption="After " + ("centre crop, " if analysis.cropped else "") + "resize and preprocessing")
     with col3:
         st.subheader("Prediction")
         st.metric("Predicted class", result.label)
@@ -346,8 +306,7 @@ def neu_tab() -> None:
 
     for wmsg in warnings:
         st.warning(wmsg)
-    st.caption("All models are closed-set: they always pick one of the six NEU classes, "
-               "even for images that show none of them.")
+    st.caption(SV.CLOSED_SET_NEU)
 
     if show_cam:
         st.subheader("Where the model looked (Grad-CAM)")
@@ -365,27 +324,10 @@ def neu_tab() -> None:
 
     if compare_all and len(artifacts) > 1:
         st.subheader("All models on this image")
-        rows = []
-        for art in artifacts:
-            r = load_predictor(str(art)).predict(image)
-            m = load_test_metrics(art) or {}
-            rows.append({
-                "model": r.model_kind,
-                "prediction": r.label,
-                "confidence": None if r.confidence is None else percent(r.confidence),
-                "test macro F1": m.get("macro_f1"),
-            })
-        ag = agreement([r["prediction"] for r in rows])
-        n = len(rows)
-        line = (f"{round(ag['share'] * n)} of {n} models say **{ag['majority']}** "
-                f"({ag['distinct']} different class{'es' if ag['distinct'] > 1 else ''} in total).")
-        ref = agreement_reference([a.name for a in artifacts])
-        if ref is not None and ag["share"] < ref["floor"]:
-            st.warning(line + f" On 95% of NEU validation images at least {percent(ref['floor'])} of these models "
-                       "agree: disagreement this large suggests the image is unlike the NEU training data, "
-                       "so no single prediction should be trusted.")
-        else:
-            st.write(line)
+        cmp = SV.neu_compare([(a.name, load_predictor(str(a)), load_test_metrics(a)) for a in artifacts], image,
+                             agreement_reference([a.name for a in artifacts]))
+        (st.warning if cmp.unusual else st.write)(cmp.message)
+        rows = [{**r, "confidence": None if r["confidence"] is None else percent(r["confidence"])} for r in cmp.rows]
         st.dataframe(
             pd.DataFrame(rows), hide_index=True,
             column_config={"test macro F1": st.column_config.NumberColumn(format="%.4f")},
@@ -418,9 +360,7 @@ def kolektor_tab() -> None:
     hit = show_seen(gray, "U-Net")
     with st.spinner("Segmenting..."):
         res = seg.segment(gray)
-    truth = read_label(hit)
-    if truth is not None and truth.shape != gray.shape:
-        truth = None
+    truth = SV.annotation(hit, gray.shape)
     c1, c2, c3, c4 = st.columns([1, 1, 1, 1.2])
     with c1:
         st.image(gray, caption=f"Uploaded ({gray.shape[1]} x {gray.shape[0]})", width="stretch")
@@ -437,10 +377,9 @@ def kolektor_tab() -> None:
         st.metric("Defect pixels", f"{res.defect_pixels:,}")
         st.metric("Highest pixel probability", percent(float(res.probability.max())))
         if truth is not None:
-            tp = int((res.mask & truth).sum())
-            denom = int(res.mask.sum() + truth.sum())
             if truth.any():
-                st.metric("Dice with the annotation", f"{2 * tp / denom:.3f}" if denom else "n/a")
+                d = SV.dice(res.mask, truth)
+                st.metric("Dice with the annotation", f"{d:.3f}" if d is not None else "n/a")
             else:
                 st.caption("The annotation marks no defect in this image.")
     for wmsg in res.warnings:
@@ -480,9 +419,7 @@ def dagm_tab() -> None:
         return
     hit = show_seen(gray, "detector")
     res = det.detect(gray)
-    truth = read_label(hit)
-    if truth is not None and truth.shape != gray.shape:
-        truth = None
+    truth = SV.annotation(hit, gray.shape)
     c1, c2, c3 = st.columns([1, 1, 1])
     with c1:
         layers = [(outline(truth), (0.1, 1.0, 0.1), 1.0)] if truth is not None else []

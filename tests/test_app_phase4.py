@@ -165,4 +165,4 @@ def test_app_tabs_detect_segment_and_seen(tmp_path, monkeypatch):
     assert metrics["Verdict"] in ("defective", "normal") and "Probability of a defect" in metrics
     assert metrics["Defect found"] in ("yes", "no") and "Defect pixels" in metrics
     assert any("training" in w.value for w in at.warning)          # the DAGM upload is a training image
-    assert any("held-out **test** image" in s.value for s in at.success)
+    assert any("held-out test image" in s.value for s in at.success)
