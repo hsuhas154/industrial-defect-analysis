@@ -97,6 +97,9 @@ def test_health_and_models(client, neu_dir):
     h = client.get("/health").json()
     assert h["status"] == "ok" and h["kolektor_segmenter"] and h["dagm_detector"] and h["seen_index"]
     assert h["neu_models"] == len(list(neu_dir.glob("*.joblib"))) + 1
+    import sklearn
+
+    assert h["environment"]["sklearn"] == sklearn.__version__ and "python" in h["environment"]
     m = client.get("/models").json()
     assert m["kolektor_segmenter"]["available"] and m["dagm_detector"]["available"]
     assert m["dagm_detector"]["threshold"] == 0.3 and m["kolektor_segmenter"]["source"]["run"] == "tiny"

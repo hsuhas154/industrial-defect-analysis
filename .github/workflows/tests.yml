@@ -55,3 +55,43 @@ jobs:
         env:
           MPLBACKEND: Agg
         run: python -m pytest -o addopts="" -q -rs
+
+  docker:
+    # The Docker image (Dockerfile): it must build from a fresh checkout, pass the
+    # test suite inside the container with no network, and start both services.
+    # The real models are not in git, so the services start without them and must
+    # say so (GET /health), which is also how a fresh deployment starts.
+    name: docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build the image
+        run: docker build -t idefect:ci .
+
+      - name: Check the CPU image has every package and no GPU libraries
+        run: |
+          docker run --rm idefect:ci python -c "import torch, torchvision, sklearn, xgboost, cv2, skimage, scipy, pandas, matplotlib, yaml, PIL, streamlit, fastapi, uvicorn, python_multipart, httpx2, httpx, pytest; print('torch', torch.__version__, '| xgboost', xgboost.__version__)"
+          docker run --rm idefect:ci sh -c '! pip list 2>/dev/null | grep -i nvidia'
+          docker image ls idefect:ci
+
+      - name: Run the tests inside the image, without network
+        run: docker run --rm --network none idefect:ci python -m pytest -o addopts="" -q -rs -p no:cacheprovider
+
+      - name: Start both services and check they answer
+        run: |
+          docker run -d --name api -p 8000:8000 idefect:ci
+          docker run -d --name app -p 8501:8501 idefect:ci streamlit run app/streamlit_app.py \
+            --server.address 0.0.0.0 --server.port 8501 --server.headless true --browser.gatherUsageStats false
+          for i in $(seq 1 30); do
+            curl -fs localhost:8000/health > health.json && curl -fs localhost:8501/_stcore/health && break
+            sleep 2
+          done
+          cat health.json; echo
+          python3 -c "import json; h = json.load(open('health.json')); assert h['status'] == 'ok' and h['neu_models'] == 0, h"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -F file=@README.md localhost:8000/dagm/detect)" = 400
+
+      - name: Service logs
+        if: always()
+        run: docker logs api; docker logs app

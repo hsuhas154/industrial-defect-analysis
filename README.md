@@ -230,6 +230,7 @@ the test images are genuinely new.
 | App models for KolektorSDD and DAGM, exported with their thresholds, provenance and reference statistics, chosen by rules that use no test result | `scripts/app_models.py`, `configs/app.yaml` |
 | HTTP API (FastAPI + Uvicorn) for the same three questions: JSON answers, masks and maps as PNG, the app's warnings and seen check from one shared implementation, one model call at a time | `app/api.py`, `src/idefect/inference/service.py` |
 | Continuous integration: every push installs the project on a fresh machine (Python 3.10 and 3.12, CPU-only PyTorch) and runs the tests | `.github/workflows/tests.yml` |
+| Docker image for the API and the app: CPU-only, the training versions of every library that reads the models, models mounted read-only, checked against this machine's answers | `Dockerfile`, `docker-compose.yml`, `docker/constraints.txt`, `scripts/docker_check.py` |
 | U-Net for defect segmentation at native resolution (padding masked out), per-image Dice + BCE loss | `src/idefect/models/unet.py`, `src/idefect/data/kolektor_seg.py`, `src/idefect/training/train_unet.py` |
 | Resumable U-Net protocol: loss-weight study, five seeds per fold, reproducibility probe per session, pre-registered rules | `src/idefect/training/unet_protocol.py`, `scripts/unet_main.py` |
 | Segmentation evaluation: per-fold validation threshold, one-time test evaluation, overlays and failure galleries | `src/idefect/evaluation/segmentation.py`, `scripts/unet_threshold.py`, `scripts/unet_test_eval.py`, `scripts/unet_figures.py` |
@@ -245,7 +246,10 @@ the test images are genuinely new.
 industrial-defect-analysis/
 ├── README.md
 ├── LICENSE
-├── .github/workflows/tests.yml # continuous integration: the tests on every push
+├── .github/workflows/tests.yml # continuous integration: the tests and the Docker image on every push
+├── Dockerfile                  # one image for the API and the app (models mounted, not built in)
+├── docker-compose.yml          # starts both, with the models and data mounted read-only
+├── docker/constraints.txt      # the image's exact library versions (training versions for the models)
 ├── pyproject.toml
 ├── requirements.txt
 ├── configs/
@@ -408,6 +412,25 @@ tabs use the models that `scripts/app_models.py` exports to `experiments/app/`
 (the Phase 4-2 U-Net of fold 2 and the Phase 4-3 ResNet-18 at 512 px). Each
 tab works without the others' files.
 
+### Docker
+
+The same two services in a container, with nothing to install but Docker:
+
+```bash
+docker compose up --build -d     # API: http://localhost:8000/docs   App: http://localhost:8501
+python scripts/docker_check.py   # optional: the container's answers against this machine's
+docker compose down
+```
+
+The image holds the code and its libraries (CPU-only, 2.8 GB). The trained
+models (`experiments/`) and the datasets (`data/`) are mounted read-only from
+this folder, so export the models first as above. They stay out of the image
+because they are not in git and KolektorSDD's license (CC BY-NC-SA) is
+non-commercial and share-alike, and a retrained model needs no rebuild. The
+libraries that read the saved models are pinned to the versions that trained
+them (`docker/constraints.txt`); on 35 test uploads the container's answers
+equal this machine's in every field (`docs/experiments.md`, section 45).
+
 KolektorSDD U-Net (Phase 4-2; about 8.5 h of training on a laptop GPU, can be
 split into sessions):
 
@@ -503,10 +526,12 @@ The same suite runs on GitHub on every push
 on Python 3.10 and 3.12 with CPU-only PyTorch, checks that every package
 imports (some tests skip themselves when a package is missing, so a missing
 one must fail the run, not hide), and runs the tests. The one GPU-only test is
-skipped there with its reason printed. The checks on the real trained models
-need the datasets and the models, which are not in git, so they run locally:
-`scripts/app_models.py` (each app model reproduces its logged validation
-numbers) and `scripts/app_kolektor_alignment.py`.
+skipped there with its reason printed. A second job builds the Docker image,
+runs the same tests inside it without network, and starts both services. The
+checks on the real trained models need the datasets and the models, which are
+not in git, so they run locally: `scripts/app_models.py` (each app model
+reproduces its logged validation numbers), `scripts/app_kolektor_alignment.py`
+and `scripts/docker_check.py` (the container against this machine).
 
 It covers preprocessing, classical CV operations, splitting (determinism,
 stratification, group handling across classes), the near-duplicate detector
@@ -562,6 +587,10 @@ app show the same verdicts, numbers, warnings and seen messages for the same
 uploads, that missing models, unreadable, empty or oversized files and
 unknown model names get clear errors, and that concurrent requests give the
 sequential answers (without the lock, concurrent Grad-CAM requests crash).
+For Docker it checks that the build context leaves out the data, the models
+and private files, that every requirement is pinned exactly and every
+`pip install` uses the pins, that the image keeps the training versions, and
+that the compose file mounts the models read-only.
 
 ## Roadmap
 
@@ -570,7 +599,7 @@ sequential answers (without the lock, concurrent Grad-CAM requests crash).
 | 1 | NEU baseline: data audit, preprocessing, HOG + DT / SVM, custom CNN, evaluation, error analysis, demo | done |
 | 2 | Leakage control (near-duplicates), classical branch: LBP and GLCM, Random Forest, XGBoost, logistic regression, k-NN, grouped CV tuning, ablations | done |
 | 3 | CNN study: VGG-style, ResNet, DenseNet, MobileNet, transfer learning, efficiency benchmarks, Grad-CAM | done |
-| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net, DAGM detection and generalization, the app, the API and CI done) |
+| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net, DAGM detection and generalization, the app, the API, CI and Docker done) |
 
 See [`docs/methodology.md`](docs/methodology.md) for the design rationale and
 [`docs/experiments.md`](docs/experiments.md) for detailed results.

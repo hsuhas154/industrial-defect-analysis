@@ -1,0 +1,25 @@
+# Only what the Dockerfile copies is needed; everything else stays out of the
+# build context (smaller, faster, and nothing private or licensed is sent).
+.git
+.github
+.vscode
+.pytest_cache
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+
+# Datasets and trained models: mounted at run time, never built in.
+data
+experiments
+
+# Personal notes and documents.
+local_notes
+notebooks
+docs
+*.pdf
+
+# Environments.
+.venv
+venv
+env
+.env

@@ -448,6 +448,30 @@ use synthetic images and tiny models, so they check the code without the
 licensed datasets or the trained weights; the checks on the real models stay
 local.
 
+## Stage K: the Docker image
+
+**Question:** do the services start, and give the same answers, on a machine
+that has nothing but Docker?
+
+**One image, models mounted** (`Dockerfile`, `docker-compose.yml`): the image
+holds the code and its libraries; compose starts it as the API and as the
+app. The trained models and the datasets are mounted read-only at run time:
+they are not in git, KolektorSDD's license is non-commercial and share-alike,
+and a retrained model needs no rebuild. The image is CPU-only and runs as a
+user without root rights.
+
+**Training versions** (`docker/constraints.txt`): the libraries that read the
+saved models or compute their inputs (Python, NumPy, scikit-learn,
+scikit-image, OpenCV, XGBoost) are pinned to the versions recorded in the
+training metrics files, every other package to the set the image was
+verified with. PyTorch weights load in any version.
+
+**Checks:** the test suite runs inside the image without network, in CI on
+every push and locally; `scripts/docker_check.py` sends held-out test images
+to the container and to the API on this machine and requires every field of
+every answer to agree, after checking the container's library versions
+against the training environment.
+
 ## Evaluation
 
 `idefect.evaluation` reports, on the held-out test split:

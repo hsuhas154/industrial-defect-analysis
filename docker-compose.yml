@@ -1,0 +1,46 @@
+# Both front ends from one image, with the trained models and the datasets
+# mounted read-only from this folder:
+#
+#   docker compose up --build
+#
+# API:  http://localhost:8000/docs      App: http://localhost:8501
+#
+# The models come from scripts/app_models.py (experiments/app) and the NEU
+# training scripts (experiments/results); see README.md. Without them the
+# services still start and say which models are missing.
+
+x-common: &common
+  build: .
+  image: idefect:latest
+  restart: unless-stopped
+  volumes:
+    - ./experiments:/app/experiments:ro
+    - ./data:/app/data:ro
+  environment:
+    IDEFECT_DEVICE: cpu
+
+services:
+  api:
+    <<: *common
+    command: ["uvicorn", "api:app", "--app-dir", "app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+  app:
+    <<: *common
+    command: ["streamlit", "run", "app/streamlit_app.py", "--server.address", "0.0.0.0",
+              "--server.port", "8501", "--server.headless", "true", "--browser.gatherUsageStats", "false"]
+    ports:
+      - "8501:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3

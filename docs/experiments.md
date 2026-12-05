@@ -12,7 +12,8 @@ to 35 defect detection on DAGM 2007 (Phase 4-3); sections 36 to 41 what makes
 that detection generalize: starting weights and input size (Phase 4-4);
 section 42 the models behind the app and section 43 why the app aligns the
 width of KolektorSDD uploads (Phase 4-5); section 44 the HTTP API and
-continuous integration (Phase 4-6). The Phase 4 runs keep their
+continuous integration (Phase 4-6); section 45 the Docker image (Phase 4-7).
+The Phase 4 runs keep their
 records in `experiments/logs/`.
 
 ## 1. Setup
@@ -1788,4 +1789,123 @@ and no weights were downloaded.
   is gone and the tests pass on both versions, so both packages are listed.
   Starlette uses `httpx2` when it is present, and older Starlette releases
   allowed by the version bounds still need `httpx`.
+
+**On GitHub.** The first run after the push passed on both versions (the
+Python 3.10 job took 2 min 52 s, of which 1 min 34 s were the tests).
+
+## 45. Phase 4-7: the Docker image
+
+**Why.** The API and the app ran on this laptop's development environment.
+A Docker image packs the code, Python and every library into one unit that
+starts the same way on any machine with Docker: `docker compose up --build`
+serves the API on port 8000 and the app on port 8501.
+
+**What is in the image, and what is not.** One image (`Dockerfile`) holds
+the code and its libraries; `docker-compose.yml` starts it twice, once per
+front end. The trained models and the datasets are not in it: they are
+mounted read-only from the project folder at run time.
+
+* They are not in git, so an image that contained them could not be built
+  from a fresh clone or in continuous integration.
+* KolektorSDD is licensed for non-commercial use with share-alike
+  (CC BY-NC-SA). Weights trained on it, inside an image pushed to a registry,
+  would travel with it.
+* A retrained model needs no rebuild, and read-only mounts mean the services
+  cannot change them.
+* `.dockerignore` keeps the datasets, the models, `.git` and the local notes
+  out of the build context, so nothing private is sent to the build either.
+
+The image is CPU-only (Python 3.12.12 on Debian slim) and runs as a user
+without root rights. The services answer in milliseconds on a CPU, except
+the U-Net (about 0.7 s), and a CPU image runs on any server and in CI. A GPU
+image was not built.
+
+**Size: one dependency was a GPU library.** The first build was 3.33 GB.
+On Linux the `xgboost` package also installs NVIDIA's NCCL (205 MB), a GPU
+communication library a CPU image never uses. The image installs
+`xgboost-cpu` instead (the same Python module), and CI checks that no NVIDIA
+package is present. Size: 2.80 GB, of which PyTorch is 0.81 GB.
+
+**Library versions: the image uses the versions that trained the models.**
+`requirements.txt` gives lower bounds, so the first build installed the
+newest releases. Loading the NEU models in that image warned seven times
+(one per estimator type) that scikit-learn estimators saved with 1.8.0 were
+being read by 1.9.1, which "might lead to breaking code or invalid results",
+and XGBoost warned likewise for its model. On the 35 uploads below the answers
+were still identical, but nothing would hold a later build to that.
+
+Every NEU metrics file records its training environment, so the rule was
+clear: `docker/constraints.txt` pins
+
+* the libraries that read the saved models or compute their inputs to the
+  training versions: Python 3.12.12, NumPy 2.4.3, scikit-learn 1.8.0,
+  scikit-image 0.26.0, OpenCV 4.13.0 (and XGBoost 3.2.0, joblib, SciPy and
+  Pillow of the same environment);
+* every other package to the exact set the image was verified with.
+
+PyTorch is the exception: the models were trained with a CUDA development
+build (2.12.0.dev) that has no CPU wheel. The image has PyTorch 2.15.0 CPU,
+which is safe because saved weights are plain tensors (and the check below
+compares every answer). With the pins, the image loads every model without
+a version warning, and `pip check` finds no conflicts. Final size: 2.77 GB on
+disk, 624 MB compressed (what a registry would transfer).
+`GET /health` now reports the library versions, with the same keys as the
+metrics files.
+
+**Checks** (installing the libraries takes about 3 minutes of each build):
+
+| Check | Result |
+|---|---|
+| Test suite inside the image, no network | 248 passed, 8 skipped (the GPU test and the 7 checks of the Docker files, which are not inside the image), 64 s |
+| `docker compose up` until both services report healthy | 7 s |
+| Versions in the container against the training environment (`scripts/docker_check.py`) | equal for Python, NumPy, scikit-learn, scikit-image and OpenCV |
+| Same uploads to the container and to the API on this machine's CPU (`scripts/docker_check.py`) | 35 uploads, every field identical: verdicts, counts, warnings, messages, every probability, mask, map and Grad-CAM pixel |
+| The Streamlit app in the container, with real uploads in all three tabs | same answers as outside; the NEU copy check works from the read-only mounts |
+
+The 35 uploads are held-out test images only: one NEU image per class (all
+20 models compared, and Grad-CAM), three defective and three normal
+KolektorSDD images (with the probability map), one defective and one normal
+DAGM image per class (with Grad-CAM), and a 363 x 256 crop that is no
+dataset image, sent to all three endpoints (non-square warnings, the NEU
+centre crop and the KolektorSDD width alignment). Before trusting the
+comparison, it was run against a copy of itself (identical) and on planted
+differences in a verdict, a warning, a probability and one mask pixel (all
+four caught).
+
+**CPU against GPU: one pixel.** On the KolektorSDD test image `kos05/Part5`
+the app in the container reported 2,415 defect pixels, the API on this
+laptop's GPU (section 44) 2,414. The CPU and GPU paths differ by at most
+0.00044 in probability over the image, and one pixel lies between them and
+the threshold: 0.50017 on the CPU, 0.49997 on the GPU. Floating-point sums
+run in a different order on the two devices; the container agrees bit for
+bit with this machine's CPU path, which is the comparison that tests the
+packaging.
+
+**Speed and memory in the container** (CPU, this laptop):
+
+| Request | First call (loads the model) | Afterwards |
+|---|---|---|
+| `/dagm/detect` | 1.09 s | 36 ms (127 ms with Grad-CAM) |
+| `/kolektor/segment` | 0.73 s | 0.69 s |
+| `/neu/classify`, one model | 0.11 s | 11 ms |
+| `/neu/classify`, all 20 models | 1.26 s | 0.30 s |
+
+With every model loaded, the API container uses 891 MB of memory.
+
+**Continuous integration.** A second job in `.github/workflows/tests.yml`
+builds the image from a fresh checkout on every push, checks that every
+package imports and that no NVIDIA package is installed, runs the test suite
+inside the image without network, starts both services and checks that they
+answer (without models, as a fresh deployment starts). `tests/test_docker.py`
+checks the files themselves: the build context leaves out the data, the
+models and the private files; every requirement is pinned exactly; every
+`pip install` uses the pins; the training versions are kept; and the compose
+file mounts the models read-only.
+
+**Limitations.** The checks on the real models (`scripts/docker_check.py`)
+need the datasets and the models, so they run locally, not in CI. The image
+was built and run on this laptop (Docker Desktop on WSL 2) and in CI on
+Ubuntu, not on a production server. Pinning trades automatic library updates
+for reproducibility: a new version enters only after the tests in the image
+and `scripts/docker_check.py` pass with it.
 

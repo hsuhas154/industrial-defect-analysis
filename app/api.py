@@ -249,8 +249,16 @@ def create_app(results_dir: Optional[Path] = None, app_dir: Optional[Path] = Non
     def root():
         return {"service": api.title, "version": api.version, "docs": "/docs", "health": "/health"}
 
-    @api.get("/health", summary="Is the service up, and which models are on disk")
+    @api.get("/health", summary="Is the service up, which models are on disk, and which library versions")
     def health():
+        from idefect.experiment_log import environment_info
+
+        try:
+            import xgboost
+
+            xgb = xgboost.__version__
+        except ImportError:
+            xgb = None
         return {
             "status": "ok",
             "device": models.device,
@@ -259,6 +267,9 @@ def create_app(results_dir: Optional[Path] = None, app_dir: Optional[Path] = Non
             "kolektor_segmenter": (app_dir / "kolektor_unet.pt").exists(),
             "dagm_detector": (app_dir / "dagm_detector.pt").exists(),
             "seen_index": (app_dir / "seen_index.json").exists(),
+            # the same keys as the "environment" of every metrics file, so a deployment can be compared
+            # with the training environment (scripts/docker_check.py does)
+            "environment": {**environment_info(), "xgboost": xgb},
         }
 
     @api.get("/models", summary="Each model's provenance, threshold and test result")
