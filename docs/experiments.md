@@ -1852,6 +1852,18 @@ disk, 624 MB compressed (what a registry would transfer).
 `GET /health` now reports the library versions, with the same keys as the
 metrics files.
 
+**Two XGBoost notices remain, and they are expected.** The XGBoost model was
+trained on the GPU (`xgb_device: "auto"` in `configs/neu_baseline.yaml`), so
+its saved settings say `device="cuda"`. Loading it on a machine without a GPU
+prints two notices at load time: XGBoost changes the device from GPU to CPU
+and the tree updater from `grow_gpu_hist` to `grow_quantile_histmaker`. The
+updater is used only for training, and the trees are fixed, so prediction is
+unaffected. The check below confirms it: the model comparison on all 7 NEU
+uploads includes the XGBoost model, and its predictions and confidences in
+the container (CPU) equal those on this machine exactly. They are notices about
+the hardware, not about versions, and the other five models load with no
+warning at all. They are left visible in the logs, not hidden.
+
 **Checks** (installing the libraries takes about 3 minutes of each build):
 
 | Check | Result |
