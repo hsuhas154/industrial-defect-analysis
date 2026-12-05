@@ -32,7 +32,6 @@ from idefect.config import Config
 from idefect.data.datasets import NEUImageDataset, build_split, seed_worker
 from idefect.evaluation.classification import (
     compute_metrics,
-    format_report,
     save_metrics,
     save_predictions,
     summarize,

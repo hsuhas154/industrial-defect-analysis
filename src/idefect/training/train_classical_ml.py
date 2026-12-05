@@ -32,7 +32,6 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
 
 from idefect.classical_ml.models import (
-    MODEL_NAMES,
     build_model,
     display_name,
     grid_size,
@@ -177,7 +176,7 @@ def train_classical_ml(cfg: Config, config_path: str = "",
     grid_dir.mkdir(parents=True, exist_ok=True)
 
     class_names, split, groups, arrays, g_train = prepare_data(cfg)
-    (Xtr_img, y_train), (Xva_img, y_val), (Xte_img, y_test) = arrays["train"], arrays["val"], arrays["test"]
+    (_, y_train), (_, y_val), (Xte_img, y_test) = arrays["train"], arrays["val"], arrays["test"]
 
     rows: List[Dict] = []
     fitted: Dict[tuple, Dict] = {}

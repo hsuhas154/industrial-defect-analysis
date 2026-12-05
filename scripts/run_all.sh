@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reproduce every result in this repository, step by step, on the NEU dataset.
+# Reproduce every NEU result (Phases 1 to 3), step by step. The Phase 4 studies
+# (KolektorSDD, DAGM, the app models) have their own commands, in order, in the README.
 #
 #   1. dataset report: integrity (manifest), statistics, near-duplicate audit, EDA figures
 #   2. classical branch: features x classifiers, tuned with group-aware CV

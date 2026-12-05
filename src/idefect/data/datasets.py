@@ -128,9 +128,10 @@ def pixel_hash(img: np.ndarray) -> str:
 def find_duplicate_groups(samples: Sequence[Sample]) -> List[List[str]]:
     """Groups of image paths whose pixels are exactly identical (whole image).
 
-    This is the cheap exact check used by the dataset audit. The split itself
-    uses the full near-duplicate detector in :mod:`idefect.data.duplicates`,
-    which also finds flipped, rotated, overlapping and re-processed copies.
+    Not used by the pipeline: the dataset audit (:mod:`idefect.data.stats`)
+    computes the same pixel hashes itself, and the split uses the full
+    near-duplicate detector in :mod:`idefect.data.duplicates`, which also finds
+    flipped, rotated, overlapping and re-processed copies.
     """
     by_hash: dict[str, List[str]] = defaultdict(list)
     for path, _ in samples:

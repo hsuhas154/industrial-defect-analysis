@@ -186,7 +186,7 @@ data/raw/DAGM/
 ├── zips/                   the downloads
 └── Class1 ... Class10/
     ├── Train/              NNNN.PNG, Label/Labels.txt, Label/NNNN_label.PNG
-    └── Test/               same layout (16,100 images, 2,100 defective)
+    └── Test/               same layout (Train and Test together: 16,100 images, 2,100 defective)
 ```
 
 ### Leakage-safe splits

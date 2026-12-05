@@ -20,11 +20,37 @@ import numpy as np
 from idefect.inference.input_check import agreement, centre_square, check_input, percent
 
 UPLOAD_TYPES = ["bmp", "png", "jpg", "jpeg", "tif", "tiff"]
+MAX_SIDE = 4096                     # largest image side accepted (the U-Net runs on the whole image)
 CLOSED_SET_NEU = ("All models are closed-set: they always pick one of the six NEU classes, "
                   "even for images that show none of them.")
 
 
 # ------------------------------------------------------------------ decoding
+def size_problem(data: bytes, max_side: int = MAX_SIDE) -> Optional[str]:
+    """Why an upload is too large, read from its header before any pixel is decoded; None if it is not.
+
+    A small file can hold a huge image (a 240 KB PNG of 15,000 x 15,000 pixels),
+    so the size is checked before decoding. If Pillow cannot read the header,
+    decoding decides whether the file is an image at all.
+    """
+    import warnings
+
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as img:
+                w, h = img.size
+    except Image.DecompressionBombError:
+        return f"The image has more pixels than Pillow will open; the largest side accepted is {max_side} px."
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
+        return None
+    if max(w, h) > max_side:
+        return f"The image is {w} x {h}; the largest side accepted is {max_side} px."
+    return None
+
+
 def decode_neu(data: bytes) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """(RGB, grayscale) arrays of an uploaded file, read as the NEU app always read it (Pillow); None if unreadable."""
     from PIL import Image, UnidentifiedImageError
@@ -32,7 +58,7 @@ def decode_neu(data: bytes) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     try:
         img = Image.open(io.BytesIO(data))
         return np.array(img.convert("RGB")), np.array(img.convert("L"))
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
         return None
 
 

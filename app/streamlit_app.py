@@ -85,11 +85,24 @@ def seen_index(path: str):
     return load_index(path)
 
 
+def too_large(uploaded) -> bool:
+    """Show an error and return True if the image is too large (read from its header, before decoding)."""
+    problem = SV.size_problem(uploaded.getvalue())
+    if problem:
+        st.error(problem)
+    return problem is not None
+
+
 def read_upload(uploaded):
-    """Grayscale pixels decoded as the training code decodes files (None if unreadable)."""
+    """Grayscale pixels decoded as the training code decodes files; None (with an error shown) if not usable."""
     from idefect.inference.seen import decode_gray
 
-    return decode_gray(uploaded.getvalue())
+    if too_large(uploaded):
+        return None
+    gray = decode_gray(uploaded.getvalue())
+    if gray is None:
+        st.error("The file could not be read as an image.")
+    return gray
 
 
 def show_seen(gray: np.ndarray, model_name: str):
@@ -274,6 +287,8 @@ def neu_tab() -> None:
         st.info("Upload an image to run inference.")
         return
 
+    if too_large(uploaded):
+        return
     decoded = SV.decode_neu(uploaded.getvalue())
     if decoded is None:
         st.error("The file could not be read as an image.")
@@ -355,7 +370,6 @@ def kolektor_tab() -> None:
         return
     gray = read_upload(uploaded)
     if gray is None:
-        st.error("The file could not be read as an image.")
         return
     hit = show_seen(gray, "U-Net")
     with st.spinner("Segmenting..."):
@@ -415,7 +429,6 @@ def dagm_tab() -> None:
         return
     gray = read_upload(uploaded)
     if gray is None:
-        st.error("The file could not be read as an image.")
         return
     hit = show_seen(gray, "detector")
     res = det.detect(gray)

@@ -13,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Optional, Sequence
 
-import cv2
 import numpy as np
 
 from idefect.data.dagm import load_dagm, read_label

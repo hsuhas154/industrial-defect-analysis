@@ -1,6 +1,7 @@
 # Dependencies for the Industrial Surface Defect Analysis project.
-# Pinned with lower bounds. Continuous integration (.github/workflows/tests.yml)
+# Lower bounds only. Continuous integration (.github/workflows/tests.yml)
 # installs this file on Python 3.10 and 3.12 with CPU-only PyTorch and runs the tests.
+# The Docker image fixes every version exactly (docker/constraints.txt).
 #
 # NOTE on newer NVIDIA GPUs (for example the RTX 50 series):
 #   The default `torch` wheel below works on most GPUs. If

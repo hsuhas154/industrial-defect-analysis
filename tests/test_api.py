@@ -193,6 +193,24 @@ def test_bad_uploads_are_refused_clearly(client, setup, monkeypatch):
     assert r.status_code == 413 and "300 px" in r.json()["detail"]
 
 
+def test_huge_images_in_small_files_are_refused_before_decoding(client, monkeypatch):
+    """A 15,000 x 15,000 PNG is about 240 KB: it must get a 413 from its header, not be decoded (or crash)."""
+    from idefect.inference import seen as seen_mod
+    from idefect.inference import service as SV
+
+    def never(*_a, **_k):
+        raise AssertionError("decoded before the size check")
+
+    monkeypatch.setattr(SV, "decode_neu", never)
+    monkeypatch.setattr(seen_mod, "decode_gray", never)
+    for side in (5000, 15000):              # 15,000: beyond Pillow's own decompression-bomb limit
+        data = cv2.imencode(".png", np.zeros((side, side), np.uint8))[1].tobytes()
+        assert len(data) < 1024 * 1024
+        for path, form in (("/neu/classify", {"model": "any"}), ("/kolektor/segment", {}), ("/dagm/detect", {})):
+            r = client.post(path, files={"file": ("big.png", data, "image/png")}, data=form)
+            assert r.status_code == 413 and "4096 px" in r.json()["detail"], (side, path, r.text)
+
+
 def test_concurrent_requests_give_the_sequential_answers(client, setup):
     """Grad-CAM hooks on a shared network must not mix between requests."""
     jobs = [("/dagm/detect", setup[n], {"gradcam": True}) for n in ("dagm", "odd")] * 4

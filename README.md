@@ -2,14 +2,16 @@
 
 [![tests](https://github.com/hsuhas154/industrial-defect-analysis/actions/workflows/tests.yml/badge.svg)](https://github.com/hsuhas154/industrial-defect-analysis/actions/workflows/tests.yml)
 
-**Classical computer vision and machine learning versus CNN-based deep learning for steel-surface defect classification.**
+**Classical computer vision and machine learning versus CNN-based deep learning for industrial surface defects: which defect, where it is, and whether there is one.**
 
-A modular, reproducible computer-vision project that classifies hot-rolled
-steel-strip surface defects from the
-[NEU Surface Defect Database](https://faculty.neu.edu.cn/songkc/en/zdylm/263265).
-It studies the problem through a deliberate progression: classical image
-processing and handcrafted features, then classical machine learning, then
-CNN-based deep learning, with every model evaluated on the same data split.
+A modular, reproducible computer-vision project on three public datasets. It
+classifies hot-rolled steel-strip surface defects from the
+[NEU Surface Defect Database](https://faculty.neu.edu.cn/songkc/en/zdylm/263265)
+through a deliberate progression (classical image processing and handcrafted
+features, then classical machine learning, then CNN-based deep learning, with
+every model evaluated on the same data split), then segments defects on
+KolektorSDD with a U-Net and detects them on DAGM 2007. A Streamlit app, an
+HTTP API and a Docker image serve the trained models.
 
 The guiding rule is that every technique must answer a question. No algorithm
 is included merely because it is advanced or popular.
@@ -50,7 +52,7 @@ ROC-AUC, per-class scores and a confusion matrix.
 
 ![Model comparison](docs/figures/model_comparison.png)
 
-### Key findings so far
+### Key findings on NEU
 
 * **Most of NEU-CLS is related to other images.** 1,583 of the 1,800 images
   fall into 248 near-duplicate groups (overlapping crops, flips, rotations,
@@ -248,12 +250,13 @@ industrial-defect-analysis/
 ├── LICENSE
 ├── .github/workflows/tests.yml # continuous integration: the tests and the Docker image on every push
 ├── Dockerfile                  # one image for the API and the app (models mounted, not built in)
+├── .dockerignore               # keeps data, models, git history and private files out of the image
 ├── docker-compose.yml          # starts both, with the models and data mounted read-only
 ├── docker/constraints.txt      # the image's exact library versions (training versions for the models)
 ├── pyproject.toml
 ├── requirements.txt
 ├── configs/
-│   ├── neu_baseline.yaml       # single source of truth for every run
+│   ├── neu_baseline.yaml       # NEU settings: split, features, classifiers, CNN training (Phases 1 to 3)
 │   ├── unet.yaml               # KolektorSDD U-Net settings (checked against the code by a test)
 │   ├── dagm.yaml               # DAGM detection settings and rules (checked against the code by a test)
 │   ├── generalization.yaml     # DAGM starting-weights and input-size rules (checked against the code by a test)
@@ -270,21 +273,21 @@ industrial-defect-analysis/
 │   ├── config.py               # typed YAML config with validation
 │   ├── seed.py                 # reproducibility
 │   ├── experiment_log.py       # append-only run log
-│   ├── data/                   # datasets, near-duplicates, splits, preprocessing, CV ops, stats
+│   ├── data/                   # NEU, KolektorSDD and DAGM loaders, near-duplicates, splits, preprocessing, CV ops, stats
 │   ├── features/               # HOG, LBP, GLCM, feature registry
 │   ├── classical_ml/           # classifiers and search spaces
 │   ├── models/                 # CNNs (custom, VGG, ResNet, DenseNet, MobileNet, transfer) and U-Net
-│   ├── training/               # trainers, ablations, epoch and leakage studies
-│   ├── evaluation/             # metrics, error analysis, comparison, classical figures
-│   ├── visualization/          # plots, EDA, duplicate galleries, classical figures
+│   ├── training/               # trainers (classical, CNN, U-Net, DAGM), run protocols, ablations and studies
+│   ├── evaluation/             # classification, segmentation and detection metrics, Grad-CAM, efficiency, reports
+│   ├── visualization/          # plots, EDA, duplicate galleries, classical, CNN and Phase 4 dataset figures
 │   └── inference/              # Predictor, detector, segmenter, input checks, seen index, shared answers (service.py)
 ├── app/
 │   ├── streamlit_app.py        # interactive app: NEU, KolektorSDD and DAGM tabs
 │   └── api.py                  # HTTP API with the same answers (FastAPI)
-├── scripts/                    # command-line entry points (run_all.sh runs everything)
-├── notebooks/                  # exploratory analysis
+├── scripts/                    # command-line entry points (run_all.sh reruns every NEU step)
+├── notebooks/                  # eight executed notebooks, one per stage of the project
 ├── tests/                      # pytest suite (synthetic data, no download needed)
-├── experiments/                # results, figures, logs, cache (generated, git-ignored)
+├── experiments/                # results, figures, logs, cache, app models (generated, git-ignored)
 └── docs/
     ├── methodology.md          # design rationale
     ├── experiments.md          # results and analysis
@@ -342,8 +345,10 @@ python scripts/generate_dummy_data.py --out data/raw/NEU-CLS --per-class 40
 
 ## Quickstart
 
-Reproduce everything (integrity check, near-duplicate audit, classical grid,
-CNN seeds, error analysis, ablations, leakage study, figures, README table):
+Reproduce every NEU result, Phases 1 to 3 (integrity check, near-duplicate
+audit, classical grid, CNN seeds, error analysis, ablations, leakage study, CNN
+architectures and transfer learning, studies, figures, README table); the
+Phase 4 commands follow below:
 
 ```bash
 bash scripts/run_all.sh
@@ -435,6 +440,11 @@ KolektorSDD U-Net (Phase 4-2; about 8.5 h of training on a laptop GPU, can be
 split into sessions):
 
 ```bash
+python scripts/unet_speed_test.py           # before the runs: seconds per epoch and memory per setup
+python scripts/unet_execution_test.py       # before the runs: faster execution that stays reproducible
+python scripts/unet_pilot.py                # pilot: loss, tiles and schedule (fold 0, validation only)
+python scripts/unet_pilot_analysis.py       # pilot curves and the collapse analysis
+python scripts/unet_checks.py               # checks: gradient clipping and 300 epochs (validation only)
 python scripts/unet_main.py --runs 8        # next 8 of the 24 runs; repeat until done (--status shows progress)
 python scripts/unet_study_report.py         # loss-weight study figures
 python scripts/unet_threshold.py            # per-fold threshold from validation only
@@ -485,7 +495,7 @@ any of them and the code differ.
 
 ## Reproducibility and leakage control
 
-* One YAML config drives every run; its hash is recorded with each result.
+* Every run is driven by a YAML config; its hash is recorded with each result.
 * Every image is checked against a SHA-256 manifest before any run.
 * Near-duplicates (identical files, flipped or rotated copies, overlapping
   crops, re-processed copies) are grouped and every group stays inside one
@@ -584,8 +594,9 @@ every tab end to end with uploads, and that `configs/app.yaml` matches the
 export script. For the API it checks that every endpoint gives the library's
 answer (the KolektorSDD mask pixel for pixel), that the API and the Streamlit
 app show the same verdicts, numbers, warnings and seen messages for the same
-uploads, that missing models, unreadable, empty or oversized files and
-unknown model names get clear errors, and that concurrent requests give the
+uploads, that missing models, unreadable, empty or oversized files (including
+a small file that holds a huge image, refused from its header before any
+pixel is decoded) and unknown model names get clear errors, and that concurrent requests give the
 sequential answers (without the lock, concurrent Grad-CAM requests crash).
 For Docker it checks that the build context leaves out the data, the models
 and private files, that every requirement is pinned exactly and every
@@ -599,7 +610,7 @@ that the compose file mounts the models read-only.
 | 1 | NEU baseline: data audit, preprocessing, HOG + DT / SVM, custom CNN, evaluation, error analysis, demo | done |
 | 2 | Leakage control (near-duplicates), classical branch: LBP and GLCM, Random Forest, XGBoost, logistic regression, k-NN, grouped CV tuning, ablations | done |
 | 3 | CNN study: VGG-style, ResNet, DenseNet, MobileNet, transfer learning, efficiency benchmarks, Grad-CAM | done |
-| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (datasets, splits, U-Net, DAGM detection and generalization, the app, the API, CI and Docker done) |
+| 4 | U-Net defect localization (KolektorSDD), DAGM generalization, FastAPI, Docker, technical report | in progress (everything but the technical report done; the final audit is in `docs/experiments.md`, section 46) |
 
 See [`docs/methodology.md`](docs/methodology.md) for the design rationale and
 [`docs/experiments.md`](docs/experiments.md) for detailed results.

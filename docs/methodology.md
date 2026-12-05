@@ -1,8 +1,10 @@
 # Methodology
 
-The project compares two families of methods on one industrial dataset:
+The project compares two families of methods on an industrial dataset (NEU):
 *classical computer vision with handcrafted features and classical machine
-learning*, and *CNN-based deep learning*. Each component exists to answer a
+learning*, and *CNN-based deep learning*. It then localizes defects on
+KolektorSDD (Stage F), detects them on DAGM 2007 (Stages G and H), and serves
+the trained models (Stages I to K). Each component exists to answer a
 specific question. This document explains the design and the reasoning behind
 it; results are in [`experiments.md`](experiments.md).
 
@@ -10,7 +12,7 @@ it; results are in [`experiments.md`](experiments.md).
 
 ```
 NEU → preprocessing → { HOG, LBP, GLCM } → { DT, LogReg, k-NN, SVM, RF, XGBoost } → classification
-NEU → preprocessing → custom CNN                                                → classification
+NEU → preprocessing → custom CNN (Stage D); four more CNNs and ImageNet transfer (Stage E) → classification
 ```
 
 Both branches use the **same deterministic, group-aware train/validation/test
@@ -156,7 +158,7 @@ afterwards (LBP + GLCM, HOG + LBP + GLCM), as the project plan requires.
   tree.
 * **XGBoost**: gradient-boosted trees fitted sequentially to the residual
   gradient of the loss with shrinkage and regularization, which reduces bias;
-  trained on the GPU (`device="cuda"`).
+  trained on the GPU when one is available (`classical_ml.xgb_device`).
 
 **Tuning protocol (leakage-free).** For every (feature set, classifier) pair,
 hyperparameters are chosen by grid search with 5-fold *stratified group*
@@ -462,9 +464,12 @@ user without root rights.
 
 **Training versions** (`docker/constraints.txt`): the libraries that read the
 saved models or compute their inputs (Python, NumPy, scikit-learn,
-scikit-image, OpenCV, XGBoost) are pinned to the versions recorded in the
-training metrics files, every other package to the set the image was
-verified with. PyTorch weights load in any version.
+scikit-image, OpenCV) are pinned to the versions recorded in the training
+metrics files, and XGBoost, which the metrics files do not record, to the
+version of the training environment; every other package is pinned to the
+set the image was verified with. PyTorch is the exception: the training
+build has no CPU wheel, and saved weights are plain tensors, so the image
+uses a current CPU release and the check below compares every answer.
 
 **Checks:** the test suite runs inside the image without network, in CI on
 every push and locally; `scripts/docker_check.py` sends held-out test images
@@ -474,7 +479,8 @@ against the training environment.
 
 ## Evaluation
 
-`idefect.evaluation` reports, on the held-out test split:
+For NEU, `idefect.evaluation` reports, on the held-out test split (the
+segmentation and detection metrics are described in Stages F and G):
 
 * accuracy (never on its own), macro precision, recall and F1, which weight
   every class equally;
@@ -489,8 +495,8 @@ numbers cannot drift from the actual runs.
 
 ## Reproducibility
 
-* One YAML config drives every run; it is validated on load and its hash is
-  stored with each result and in the run log.
+* Every run is driven by a YAML config; it is validated on load and its hash
+  is stored with each result and in the run log.
 * Python, NumPy and PyTorch are seeded and cuDNN runs deterministically; a rerun
   reproduces the same metrics.
 * Library versions and the GPU are recorded in every metrics file.

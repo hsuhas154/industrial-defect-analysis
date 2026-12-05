@@ -1,9 +1,7 @@
-"""Support Vector Machine baseline.
+"""SVM with the untuned Phase 1 settings (``classical_ml.svm`` in the config).
 
-An RBF-kernel SVM performs margin-based classification on the HOG features. SVMs
-are sensitive to feature scaling, so a ``StandardScaler`` is prepended when
-``cfg.standardize`` is set. ``probability=True`` is enabled so the inference UI
-can display class confidences.
+Not used by the current pipeline: the classical grid builds and tunes every
+classifier, the SVM included, in :mod:`idefect.classical_ml.models`.
 """
 
 from __future__ import annotations

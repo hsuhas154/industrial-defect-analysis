@@ -6,7 +6,7 @@ A program sends an image and gets JSON back. Every prediction, warning and
 app uses (``idefect.inference``), so the API and the app always agree; a test
 checks that.
 
-    GET  /health            is the service up, and which models are on disk
+    GET  /health            is the service up, which models are on disk, and the library versions
     GET  /models            each model's provenance, threshold and test result
     POST /neu/classify      which of the six NEU defects (one model, or all of them)
     POST /kolektor/segment  where the defect is: a mask as a PNG, plus counts
@@ -47,7 +47,7 @@ from idefect.inference import service as SV  # noqa: E402
 from idefect.inference.input_check import is_colour, percent  # noqa: E402
 
 MAX_BYTES = 20 * 1024 * 1024        # largest upload accepted
-MAX_SIDE = 4096                     # largest image side accepted (the U-Net runs on the whole image)
+MAX_SIDE = SV.MAX_SIDE              # largest image side accepted (the U-Net runs on the whole image)
 
 
 # ------------------------------------------------------------------ responses
@@ -153,6 +153,9 @@ def read_bytes(file: UploadFile) -> bytes:
         raise HTTPException(413, f"The file is larger than {MAX_BYTES // (1024 * 1024)} MB.")
     if not data:
         raise HTTPException(400, "The file is empty.")
+    problem = SV.size_problem(data, MAX_SIDE)       # from the header, before the pixels are decoded
+    if problem:
+        raise HTTPException(413, problem)
     return data
 
 

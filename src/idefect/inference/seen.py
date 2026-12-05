@@ -31,7 +31,10 @@ def pixel_key(gray: np.ndarray) -> str:
 
 def decode_gray(data: bytes) -> Optional[np.ndarray]:
     """Decode uploaded file bytes the way the training code reads files (OpenCV grayscale); None if unreadable."""
-    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    try:
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    except cv2.error:               # for example more pixels than OpenCV's decoding limit
+        return None
 
 
 def build_index(entries: Iterable[Tuple[str, str, str, str, str]]) -> Dict[str, Dict[str, str]]:

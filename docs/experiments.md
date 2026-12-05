@@ -1,10 +1,11 @@
 # Experiments and results
 
 This document records what was run, how, and what the results mean. Every
-number here is produced by the scripts in `scripts/` and can be regenerated
-with `bash scripts/run_all.sh`; the raw metrics live in
-`experiments/results/` and the run log in `experiments/logs/runs.csv`. The
-notebooks (`notebooks/01` to `08`) show the same results with their code.
+number here is produced by the scripts in `scripts/`: `bash scripts/run_all.sh`
+regenerates the NEU results (Phases 1 to 3), and the README lists the Phase 4
+commands in order. The NEU metrics live in `experiments/results/` and the run
+log in `experiments/logs/runs.csv`. The notebooks (`notebooks/01` to `08`)
+show the same results with their code.
 Sections 1 to 12 cover the classical branch and the first CNN (Phase 2);
 sections 13 to 20 the CNN architecture study and transfer learning (Phase 3);
 sections 21 to 28 U-Net segmentation on KolektorSDD (Phase 4-2); sections 29
@@ -12,9 +13,9 @@ to 35 defect detection on DAGM 2007 (Phase 4-3); sections 36 to 41 what makes
 that detection generalize: starting weights and input size (Phase 4-4);
 section 42 the models behind the app and section 43 why the app aligns the
 width of KolektorSDD uploads (Phase 4-5); section 44 the HTTP API and
-continuous integration (Phase 4-6); section 45 the Docker image (Phase 4-7).
-The Phase 4 runs keep their
-records in `experiments/logs/`.
+continuous integration (Phase 4-6); section 45 the Docker image (Phase 4-7);
+section 46 the final audit of the repository (Phase 4-8). The Phase 4 runs
+keep their records in `experiments/logs/`.
 
 ## 1. Setup
 
@@ -175,8 +176,8 @@ final model.
 The CNN over five seeds: test macro-F1 **0.9881 +- 0.0055** (range 0.9814 to
 0.9963). Latency is single-image, sequential, on the CPU, and includes feature
 extraction, which dominates it: every LBP + GLCM model needs about 9 ms
-whatever the classifier. A like-for-like latency comparison with the CNN is
-part of Phase 3.
+whatever the classifier. The like-for-like latency comparison with the CNNs
+is in section 17 (Phase 3).
 
 Per-class F1:
 
@@ -198,7 +199,7 @@ Per-class F1:
 * **Features matter more than classifiers.** With LBP + GLCM, a plain
   logistic regression is the best classical model; switching classifier moves
   the score less than switching from HOG to texture features does (HOG + SVM
-  scores 0.815 on this split, section 4).
+  scores 0.815 on this test split, sections 4 and 9).
 * **The CNN and the best classical model tie.** Both make 3 errors out of 269;
   the difference is far inside the CNN's seed spread (one test image is 0.37
   percentage points).
@@ -1120,7 +1121,7 @@ five seeds' 8,050 validation predictions (4.0 to 3.8 per seed).
 | ResNet-18, final weights, threshold 0.35 | same | same | **0.0100 +- 0.0013** | 21.8 | 0.9801 | 0.9999 |
 | ResNet-18, best checkpoint, threshold 0.5 | 0.9953 +- 0.0017 | | 0.0121 +- 0.0020 | 26.2 | 0.9759 | 0.9999 |
 | LBP + GLCM + SVM, threshold 0.15 | 0.468 | 0.794 | 0.368 | 1,156 | 0.327 | 0.936 |
-| LBP + GLCM + random forest, threshold 0.20 | 0.318 | 0.684 | 0.396 | 1,796 | 0.371 | 0.838 |
+| LBP + GLCM + random forest, threshold 0.20 | 0.318 | 0.684 | 0.395 | 1,796 | 0.371 | 0.838 |
 | LBP + GLCM + logistic regression, threshold 0.15 | 0.233 | 0.594 | 0.450 | 2,529 | 0.365 | 0.734 |
 | Custom CNN | failed in the pilot (validation AP 0.16) | | | | | |
 
@@ -1739,7 +1740,8 @@ model calls at once.
 * a missing form field: 422;
 * Grad-CAM asked of a classical NEU model: 422;
 * an unknown NEU model name: 404, with the list of available models;
-* a file over 20 MB or an image side over 4,096 px: 413;
+* a file over 20 MB or an image side over 4,096 px: 413 (since the final audit,
+  section 46, the side is read from the file header before decoding);
 * a model that has not been exported: 503, naming the script that exports it.
 
 The NEU near-duplicate copy check of the app is not offered: it needs the
@@ -1921,3 +1923,75 @@ Ubuntu, not on a production server. Pinning trades automatic library updates
 for reproducibility: a new version enters only after the tests in the image
 and `scripts/docker_check.py` pass with it.
 
+
+**On GitHub.** The first run with the Docker job passed: both test jobs and
+the image job (3 min 38 s, the longest of the three).
+
+## 46. Phase 4-8: final audit of the repository
+
+Before the project was closed, every file in the repository was checked
+again: the code, the configs, the tests, the notebooks, every document and
+every number in them. Nothing was retrained; every check reads the saved
+results.
+
+**How.**
+* *Project rules*, on all 283 tracked files and all 23 earlier commits: no tool or
+  assistant names, no long dashes, no attribution lines, no personal paths or
+  secrets.
+* *Code*: static analysis (pyflakes) of `src/`, `app/`, `scripts/` and
+  `tests/`; a search for functions that nothing calls; a read of the app, the
+  API and the shared inference code; and the upload paths probed with files
+  the tests did not cover.
+* *Leakage*, re-read in the code: scalers live inside the cross-validated
+  pipelines; feature extractors have no fitted state; CNN checkpoints, U-Net
+  and DAGM thresholds and every hyperparameter are chosen on validation or by
+  cross-validation of the training split; each test evaluation writes its
+  thresholds before reading a test image.
+* *Numbers*: each table was regenerated from the saved results at full
+  precision and compared cell by cell: sections 4, 5 (per-class F1
+  included), 9, 14, 15, 17, 18, 25, 26, 27, 34, 39 and 40, the README results
+  table, and the counts in the README, `docs/dataset_notes.md` and
+  `data/README.md` (near-duplicate groups and pairs, manifests, image counts).
+  The ratios and claims in the text around them were re-derived (for example
+  "about 7 times faster", "0 to 3 errors removed per seed", the McNemar and
+  Welch p-values).
+* *Figures and links*: every image and file link in the documents resolves;
+  each of the 85 published figures is byte-identical to the file its script
+  wrote.
+
+**Found and fixed.**
+
+| What | Fix |
+|---|---|
+| A small file can hold a huge image (a 240 KB PNG of 15,000 x 15,000 pixels). The API decoded it before checking its size: up to 4,096 px it answered correctly, a 10,000 px image was decoded in full (100 million pixels) before the 413; at 15,000 px the NEU endpoint returned 500 (Pillow's decompression-bomb error) and the other two decoded 225 million pixels before refusing; at 40,000 px every endpoint returned 500. The Streamlit app had no size check at all. | The size is read from the file header before any pixel is decoded (`idefect.inference.service.size_problem`), in the API and in the app; decoding errors return 400 instead of 500. Two tests: a 15,000 px PNG gets 413 from every endpoint without being decoded, and the app refuses it in both tabs. |
+| Section 34: the random forest's balanced error rate was 0.396; at full precision it is 0.39549, which rounds to 0.395. | Corrected. |
+| Descriptions written early in the project: the package docstring and `pyproject.toml` described only NEU classification; so did the README's opening and the methodology's first paragraph and branch diagram. | Rewritten to cover all three datasets, the app, the API and Docker. |
+| `scripts/run_all.sh` was described as reproducing "everything"; it reruns the NEU results (Phases 1 to 3). Phase 4 has its own ordered commands in the README. | Corrected in the script, the README and this document's introduction. |
+| "One YAML config drives every run": Phase 4 has its own configs. | Corrected in the README and the methodology. |
+| Methodology Stage K said XGBoost was pinned to the version in the metrics files (they do not record it) and that PyTorch weights load "in any version". | Restated: XGBoost is pinned to the training environment's version; PyTorch is the one library not pinned, and the Docker check compares every answer. |
+| The README's directory tree missed `.dockerignore`, and its comments on `data/`, `training/`, `evaluation/`, `visualization/`, `notebooks/` and `experiments/` still described Phase 2. | Updated. |
+| Smaller text errors: section 5 cited section 4 for a test score; section 5 still called the latency comparison "part of Phase 3"; `data/README.md` put the DAGM total on the Test line. | Corrected. |
+| Unused imports in seven source files and three test files. | Removed; pyflakes reports nothing in `src/`, `app/` and `tests/`. |
+| Docstrings that said unused code was in use (`find_duplicate_groups` "used by the dataset audit"; the Phase 1 decision tree and SVM builders). | Corrected (the code itself is listed below). |
+
+**Checked and correct.** No leakage path was found. Every regenerated table
+matched apart from the one digit above, and every figure matched its
+source. The project rules hold in every tracked file and commit message.
+
+**Left as they are, deliberately.**
+* *Code nothing calls*: `build_decision_tree` and `build_svm` (the untuned
+  Phase 1 builders; the grid builds its models in
+  `idefect.classical_ml.models`), `find_duplicate_groups`, `lbp_dimension`,
+  `lbp_scales`, `descriptor_slices`, `plot_hog` and `plot_sample_grid`. They
+  are harmless, and deleting code is a decision for the owner.
+* *The untuned Phase 1 settings* in `configs/neu_baseline.yaml`
+  (`classical_ml.decision_tree`, `classical_ml.svm`): removing them would
+  change the config hash stored with every NEU result.
+* *Pilot and timing scripts* (`unet_pilot.py`, `unet_pilot_analysis.py`,
+  `unet_checks.py`, `unet_speed_test.py`, `unet_execution_test.py`): they
+  produced the evidence for the decisions in sections 21 to 23 and are kept
+  with it. The README now lists them with the other U-Net commands.
+
+**Tests after the audit:** 258 passed on this machine (GPU); inside the
+rebuilt image without network, 250 passed and 8 skipped (the GPU test and
+the 7 checks of the Docker files).

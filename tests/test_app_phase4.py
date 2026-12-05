@@ -27,6 +27,15 @@ def test_percent_never_shows_100():
     assert percent(0.9996) == "99.96%" and percent(0.999999999) == "above 99.999%"
 
 
+def test_size_problem_reads_the_header_only():
+    from idefect.inference.service import MAX_SIDE, size_problem
+
+    ok = cv2.imencode(".png", np.zeros((1250, 500), np.uint8))[1].tobytes()
+    wide = cv2.imencode(".png", np.zeros((10, MAX_SIDE + 1), np.uint8))[1].tobytes()
+    assert size_problem(ok) is None and size_problem(b"not an image") is None
+    assert f"{MAX_SIDE + 1} x 10" in size_problem(wide) and size_problem(ok, max_side=400) is not None
+
+
 def test_centre_square_and_agreement():
     img = np.arange(683 * 494).reshape(683, 494)
     sq = centre_square(img)
@@ -166,3 +175,10 @@ def test_app_tabs_detect_segment_and_seen(tmp_path, monkeypatch):
     assert metrics["Defect found"] in ("yes", "no") and "Defect pixels" in metrics
     assert any("training" in w.value for w in at.warning)          # the DAGM upload is a training image
     assert any("held-out test image" in s.value for s in at.success)
+    big = cv2.imencode(".png", np.zeros((5000, 5000), np.uint8))[1].tobytes()   # about 30 KB
+    at.file_uploader(key="dagm_upload").upload("big.png", big, "image/png")
+    at.file_uploader(key="kos_upload").upload("big.png", big, "image/png")
+    at.run()
+    assert not at.exception
+    assert sum("4096 px" in e.value for e in at.error) == 2      # refused from the header, in both tabs
+    assert not at.metric

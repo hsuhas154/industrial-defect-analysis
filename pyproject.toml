@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "idefect"
 version = "0.1.0"
-description = "Industrial surface defect analysis: classical computer vision and machine learning (HOG, LBP, GLCM with DT, SVM, RF, XGBoost) versus CNN-based deep learning on the NEU Surface Defect Database."
+description = "Industrial surface defect analysis: classical computer vision and machine learning (HOG, LBP, GLCM with six classifiers) versus CNNs on the NEU Surface Defect Database, U-Net defect segmentation on KolektorSDD, defect detection on DAGM 2007, and a Streamlit app and HTTP API."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -17,7 +17,12 @@ keywords = [
     "hog",
     "svm",
     "cnn",
+    "transfer-learning",
+    "u-net",
+    "segmentation",
     "neu-dataset",
+    "kolektorsdd",
+    "dagm",
 ]
 
 dependencies = [

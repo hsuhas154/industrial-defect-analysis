@@ -4,7 +4,6 @@ These exercise the real training entry points with tiny settings so a broken
 pipeline is caught by ``pytest`` without the NEU download.
 """
 
-import os
 from pathlib import Path
 
 import pytest

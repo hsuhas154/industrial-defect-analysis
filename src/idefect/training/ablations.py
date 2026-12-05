@@ -21,7 +21,6 @@ import time
 from pathlib import Path
 from typing import Dict, List, Sequence
 
-import numpy as np
 from sklearn.metrics import f1_score
 
 from idefect.config import Config

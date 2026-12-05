@@ -1,9 +1,7 @@
-"""Decision Tree baseline.
+"""Decision Tree with the untuned Phase 1 settings (``classical_ml.decision_tree`` in the config).
 
-A single decision tree is an interpretable, non-linear baseline. It is a useful
-conceptual contrast to the margin-based SVM and to the ensemble/boosting methods
-that arrive in later phases, and it is a clear illustration of why an unpruned
-tree tends to overfit.
+Not used by the current pipeline: the classical grid builds and tunes every
+classifier, the decision tree included, in :mod:`idefect.classical_ml.models`.
 """
 
 from __future__ import annotations

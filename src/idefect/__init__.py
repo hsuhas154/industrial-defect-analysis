@@ -1,8 +1,10 @@
 """idefect: Industrial Surface Defect Analysis.
 
-A modular, reproducible prototype that compares a classical computer-vision
-pipeline (preprocessing + HOG features + Decision Tree / SVM) against a small
-custom CNN on the NEU Surface Defect Database.
+A reproducible comparison of classical computer vision (HOG, LBP and GLCM
+features with six classifiers) and CNNs (five architectures, trained from
+scratch and by transfer learning) on the NEU Surface Defect Database; a U-Net
+that segments defects on KolektorSDD; a defect detector for DAGM 2007 and its
+generalization study; and a Streamlit app and an HTTP API for the trained models.
 """
 
 __version__ = "0.1.0"
